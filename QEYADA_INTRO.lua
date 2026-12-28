@@ -7904,7 +7904,7 @@ local function b64decode(s)
                 local c = A[s:byte(i + 2)] or 0
                 local n = a * 4096 + b * 64 + c
                 oi += 1
-                out[oi] = string.char(n // 1024 % 256, n // 16 % 256)
+                out[oi] = string.char(n // 1024 % 256, n // 4 % 256)
         elseif rem == 2 then
                 local a = A[s:byte(i)] or 0
                 local b = A[s:byte(i + 1)] or 0
