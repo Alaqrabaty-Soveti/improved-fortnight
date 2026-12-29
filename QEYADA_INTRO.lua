@@ -11832,24 +11832,26 @@ overlay.Parent = gui
 
 ------------------------------------------------------------------ run
 
--- v7 playback model (fixes v6 "sound but no video" and "video repeats"):
---   1. EVERYTHING is decoded and force-preloaded while the screen is still
---      black, with a tiny progress text, so nothing ever loads mid-video.
---   2. The first frame is truly rendered BEFORE any audio starts: the sound
---      and the visible video always begin together.
---   3. One single play. No loop, no restart, no modulo wrap. Re-executing
---      the loader cleanly kills the previous instance instead of doubling
---      the audio.
---   4. Files written by an earlier successful run are reused, so the second
---      run starts much faster.
+-- v8 playback model (fixes v7 "video plays in chunks/stutters"):
+--   1. The root cause of chunked playback: hidden ImageLabels are NEVER
+--      decoded on Delta, so each sheet was decoded live, mid-video, at the
+--      moment it was first shown -> freeze + jump at every sheet switch.
+--   2. Fix: a visible warm-up pass. Every sheet is RENDERED once under the
+--      black cover (black.ZIndex raised above the labels) and we wait for
+--      its texture before moving on. After this pass every texture is
+--      resident, so playback never decodes anything mid-video.
+--   3. No jump-cuts: when the device hitches, the display advances at most
+--      3 frames per rendered frame (fast-forward catch-up) instead of
+--      flashing over a whole sheet in one tick.
+--   4. Audio still starts exactly when the first frame is truly on screen.
+--      One single play. Re-execution kills the previous instance.
 
 -- generation token: a stale run from an older execution must never delete
 -- the files or GUI of a newer run
 local RUN_TOKEN = tostring(os.clock()) .. "-" .. tostring(math.random(100000, 999999))
 genv.QEYADA_INTRO_RUN = RUN_TOKEN
 
--- kill any instance left over from a previous execution (prevents doubled
--- audio / overlapping intros when the user runs the loadstring again)
+-- kill any instance left over from a previous execution
 if typeof(genv.QEYADA_INTRO_STOP) == "function" then
         pcall(genv.QEYADA_INTRO_STOP)
         task.wait(0.15)
@@ -11910,13 +11912,13 @@ genv.QEYADA_INTRO_CLEAN = cleanupFiles
 
 task.spawn(function()
         local ok, err = pcall(function()
-                local ContentProvider = game:GetService("ContentProvider")
                 local names = table.create(CONFIG.SHEETS)
                 for s = 1, CONFIG.SHEETS do
                         names[s] = string.format("qeyada_sheet_%02d.jpg", s)
                 end
 
-                -- tiny dim progress text on the black screen, removed at play
+                -- tiny dim progress text (ZIndex 9: above the warm-up cover,
+                -- below the fade overlay)
                 local prog = Instance.new("TextLabel")
                 prog.Name = "IntroProgress"
                 prog.AnchorPoint = Vector2.new(0.5, 1)
@@ -11927,7 +11929,7 @@ task.spawn(function()
                 prog.TextSize = 14
                 prog.TextColor3 = Color3.fromRGB(115, 115, 115)
                 prog.Text = "Loading 0/" .. CONFIG.SHEETS
-                prog.ZIndex = 5
+                prog.ZIndex = 9
                 prog.Parent = gui
 
                 local function setProg(t)
@@ -11967,7 +11969,7 @@ task.spawn(function()
                         error("getcustomasset returned nothing for audio")
                 end
 
-                -- PHASE 2: one hidden ImageLabel per sheet, stacked
+                -- PHASE 2: one ImageLabel per sheet, hidden for now
                 local labels = table.create(CONFIG.SHEETS)
                 for s = 1, CONFIG.SHEETS do
                         local im = Instance.new("ImageLabel")
@@ -12008,60 +12010,30 @@ task.spawn(function()
                 sound.SoundId = audioId
                 sound.Parent = gui
 
-                -- PHASE 3: force every texture into memory NOW, while the
-                -- screen is still black. PreloadAsync is the primary path;
-                -- IsLoaded polling is the fallback. This is the v4-proven
-                -- force-load step that v6 dropped.
-                local preloadDone = false
-                task.spawn(function()
-                        for s = 1, CONFIG.SHEETS, 3 do
-                                if finished then
-                                        return
-                                end
-                                local group = {}
-                                for k = s, math.min(s + 2, CONFIG.SHEETS) do
-                                        group[#group + 1] = labels[k]
-                                end
-                                local okp = pcall(function()
-                                        ContentProvider:PreloadAsync(group)
-                                end)
-                                if not okp then
-                                        return
-                                end
-                                if s + 2 >= CONFIG.SHEETS then
-                                        preloadDone = true
-                                end
-                                task.wait()
+                -- PHASE 3: visible warm-up under the black cover. This is the
+                -- only decode trigger that reliably works on Delta: the sheet
+                -- is actually rendered, so the engine decodes it NOW, while
+                -- the screen is still black - never mid-video.
+                black.ZIndex = 8
+                for s = 1, CONFIG.SHEETS do
+                        if finished then
+                                return
                         end
-                end)
-
-                local t0 = os.clock()
-                while not finished and os.clock() - t0 < 20 do
-                        if preloadDone then
-                                break
+                        labels[s].Visible = true
+                        labels[s].ImageRectOffset = Vector2.new(0, 0)
+                        RunService.RenderStepped:Wait()
+                        local tw = os.clock()
+                        while not labels[s].IsLoaded and os.clock() - tw < 1 and not finished do
+                                RunService.RenderStepped:Wait()
                         end
-                        local n = 0
-                        for s = 1, CONFIG.SHEETS do
-                                if labels[s].IsLoaded then
-                                        n = n + 1
-                                end
-                        end
-                        setProg("Ready " .. n .. "/" .. CONFIG.SHEETS)
-                        if n >= CONFIG.SHEETS then
-                                break
-                        end
-                        task.wait(0.25)
-                end
-                setProg("")
-
-                -- extra patience for the very first sheet (up to 10s), then
-                -- proceed best-effort: on-demand decode still shows frames
-                local w1 = os.clock()
-                while not finished and not labels[1].IsLoaded and os.clock() - w1 < 10 do
-                        task.wait(0.2)
+                        labels[s].Visible = false
+                        setProg("Ready " .. s .. "/" .. CONFIG.SHEETS)
                 end
 
-                -- PHASE 4: put the first frame truly on screen BEFORE audio
+                -- PHASE 4: first frame truly on screen BEFORE any audio
+                if finished then
+                        return
+                end
                 labels[1].ImageRectOffset = Vector2.new(0, 0)
                 labels[1].Visible = true
                 RunService.RenderStepped:Wait()
@@ -12085,8 +12057,8 @@ task.spawn(function()
                                 return
                         end
                         local el = os.clock() - startClock
-                        local idx = math.floor(el * CONFIG.FPS)
-                        if idx >= CONFIG.FRAMES then
+                        local rawIdx = math.floor(el * CONFIG.FPS)
+                        if rawIdx >= CONFIG.FRAMES then
                                 if conn then conn:Disconnect() end
                                 if not sound.IsPlaying then
                                         finish()
@@ -12095,23 +12067,37 @@ task.spawn(function()
                                 end
                                 return
                         end
-                        if idx ~= lastIdx then
-                                lastIdx = idx
-                                local sh = idx // CONFIG.TILES + 1
-                                local im = labels[sh]
-                                if im then
-                                        local tile = idx % CONFIG.TILES
-                                        if sh ~= lastSheet then
-                                                if lastSheet >= 1 and labels[lastSheet] then
-                                                        labels[lastSheet].Visible = false
+                        if rawIdx ~= lastIdx then
+                                -- never jump-cut after a device hitch: catch up
+                                -- at most 3 frames per rendered frame; snap only
+                                -- if somehow way behind (keeps audio sync)
+                                local drift = rawIdx - lastIdx
+                                local target
+                                if drift > 90 then
+                                        target = rawIdx
+                                elseif drift > 3 then
+                                        target = lastIdx + 3
+                                else
+                                        target = rawIdx
+                                end
+                                if target ~= lastIdx then
+                                        lastIdx = target
+                                        local sh = target // CONFIG.TILES + 1
+                                        local im = labels[sh]
+                                        if im then
+                                                local tile = target % CONFIG.TILES
+                                                if sh ~= lastSheet then
+                                                        if lastSheet >= 1 and labels[lastSheet] then
+                                                                labels[lastSheet].Visible = false
+                                                        end
+                                                        lastSheet = sh
+                                                        im.Visible = true
                                                 end
-                                                lastSheet = sh
-                                                im.Visible = true
+                                                im.ImageRectOffset = Vector2.new(
+                                                        (tile % CONFIG.COLS) * CONFIG.TW,
+                                                        (tile // CONFIG.COLS) * CONFIG.PITCH
+                                                )
                                         end
-                                        im.ImageRectOffset = Vector2.new(
-                                                (tile % CONFIG.COLS) * CONFIG.TW,
-                                                (tile // CONFIG.COLS) * CONFIG.PITCH
-                                        )
                                 end
                         end
                 end)
@@ -12138,4 +12124,4 @@ task.delay(40, function()
         end
 end)
 
-print("[QEYADA INTRO] v7 running - QEYADA_INTRO_STOP() to cancel")
+print("[QEYADA INTRO] v8 running - QEYADA_INTRO_STOP() to cancel")
