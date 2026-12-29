@@ -1,16 +1,18 @@
---[[ QEYADA INTRO PLAYER v5 - SELF-CONTAINED, instant black -> instant video
-        Fixes vs v4 (user live feedback: slow start, long black screen,
-        broken quality):
-          1) decoder fast path: Luau buffer.frombase64 (C speed); proven Lua
-             decoder kept as fallback
-          2) black screen appears the moment the script runs (no text ever),
-             and playback starts after only the first 2 sheet textures decode
-             (2.5s cap) - the rest decode in the background during playback
-          3) the 15 display labels double as texture warmers and are never
-             destroyed -> zero re-decode hitches when switching sheets
-          4) sheets re-encoded 4:4:4 q70 (no chroma bleed = clean red/gold)
-        Sheets stay 960x920: Roblox mobile hard-downscales any image above
-        1024x1024 (the v3 "cubes"). Still zero network at runtime. Loader:
+--[[ QEYADA INTRO PLAYER v6 - SELF-CONTAINED, deadlock-free display
+        Root cause of v5 failure (black screen + sound only): frame display
+        was gated on IsLoaded of INVISIBLE labels; on the user's Delta hidden
+        images never load -> permanent black. v4 worked because its display
+        label was visible with no gating.
+        v6:
+          1) display label visible from creation; render loop NEVER checks
+             IsLoaded -> engine decodes on demand (v4-proven path)
+          2) playback needs only sheet 1 + audio; sheets 2..15 stream in the
+             background during playback (cooperative task.wait between ops)
+          3) on-device length verification of every decoded asset (any
+             executor base64 bug -> proven Lua fallback decoder)
+          4) 5s watchdog -> clear error GUI instead of eternal black
+        Sheets stay 960x920 (Roblox mobile downscales >1024x1024 = the v3
+        "cubes"). 4:4:4 q70 clean colors. Zero network at runtime. Loader:
         loadstring(game:HttpGet("https://raw.githubusercontent.com/Alaqrabaty-Soveti/improved-fortnight/main/QEYADA_INTRO.lua"))()
 ]]
 
@@ -28,6 +30,10 @@ local CONFIG = {
         AUDIO_FILE = "qeyada_audio.mp3",
         FADE_OUT   = 0.9,
 }
+
+-- exact decoded byte sizes, verified on-device after every decode
+local EXPECT_SHEETS = {136799,131594,131469,141070,104628,107986,135674,145981,110341,110680,115524,119832,99456,185569,127938}
+local EXPECT_AUDIO = 179554
 
 local Players     = game:GetService("Players")
 local TweenSvc    = game:GetService("TweenService")
@@ -11699,8 +11705,8 @@ VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV
         ]]
 
 ------------------------------------------------------------------ b64 decoder
--- fast path: Luau buffer.frombase64 (C speed). fallback: per-group decoder,
--- verified byte-exact against Python base64 on all 15 sheets + audio.
+-- fast path: Luau buffer.frombase64 (C speed), length-verified on device.
+-- fallback: per-group decoder, verified byte-exact against Python base64.
 
 local B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 local A = table.create(256)
@@ -11712,19 +11718,19 @@ local bufferOK = (buffer ~= nil
         and typeof(buffer.frombase64) == "function"
         and typeof(buffer.tostring) == "function")
 
-local function b64decode(s)
+local function b64decode(s, expectedLen)
         s = s:gsub("%s+", "")
         if bufferOK then
                 local ok, out = pcall(function()
                         return buffer.tostring(buffer.frombase64(s))
                 end)
-                if ok and typeof(out) == "string" then
+                if ok and typeof(out) == "string" and (expectedLen == nil or #out == expectedLen) then
                         return out
                 end
         end
         local len = #s
         while len > 0 and s:sub(len, len) == "=" do
-                len -= 1
+                len = len - 1
         end
         local out = table.create(len // 4 * 3 + 4)
         local oi = 0
@@ -11735,9 +11741,9 @@ local function b64decode(s)
                 local c = A[s:byte(i + 2)]
                 local d = A[s:byte(i + 3)]
                 local n = a * 262144 + b * 4096 + c * 64 + d
-                oi += 1
+                oi = oi + 1
                 out[oi] = string.char(n // 65536 % 256, n // 256 % 256, n % 256)
-                i += 4
+                i = i + 4
         end
         local rem = len - i + 1
         if rem == 3 then
@@ -11745,16 +11751,20 @@ local function b64decode(s)
                 local b = A[s:byte(i + 1)] or 0
                 local c = A[s:byte(i + 2)] or 0
                 local n = a * 4096 + b * 64 + c
-                oi += 1
+                oi = oi + 1
                 out[oi] = string.char(n // 1024 % 256, n // 4 % 256)
         elseif rem == 2 then
                 local a = A[s:byte(i)] or 0
                 local b = A[s:byte(i + 1)] or 0
                 local n = a * 64 + b
-                oi += 1
+                oi = oi + 1
                 out[oi] = string.char(n // 16 % 256)
         end
-        return table.concat(out)
+        out = table.concat(out)
+        if expectedLen ~= nil and #out ~= expectedLen then
+                error("b64 size mismatch: got " .. #out .. " want " .. expectedLen)
+        end
+        return out
 end
 
 ------------------------------------------------------------------ error gui
@@ -11823,6 +11833,31 @@ overlay.Parent = gui
 ------------------------------------------------------------------ run
 
 local finished = false
+local sound = nil
+
+local function cleanupFiles()
+        pcall(function()
+                if typeof(delfile) == "function" then
+                        for s = 1, CONFIG.SHEETS do
+                                delfile(string.format("qeyada_sheet_%02d.jpg", s))
+                        end
+                        delfile(CONFIG.AUDIO_FILE)
+                end
+        end)
+end
+
+local function failStop(msg)
+        if finished then
+                return
+        end
+        finished = true
+        pcall(function()
+                if sound then sound:Stop() end
+        end)
+        pcall(function() gui:Destroy() end)
+        cleanupFiles()
+        makeErrorGui(msg)
+end
 
 local function finish()
         if finished then
@@ -11834,14 +11869,7 @@ local function finish()
         end)
         task.wait(CONFIG.FADE_OUT)
         pcall(function() gui:Destroy() end)
-        pcall(function()
-                if typeof(delfile) == "function" then
-                        for s = 1, CONFIG.SHEETS do
-                                delfile(string.format("qeyada_sheet_%02d.jpg", s))
-                        end
-                        delfile(CONFIG.AUDIO_FILE)
-                end
-        end)
+        cleanupFiles()
         print("[QEYADA INTRO] finished")
         if typeof(genv.QEYADA_INTRO_DONE) == "Instance" and genv.QEYADA_INTRO_DONE:IsA("BindableEvent") then
                 genv.QEYADA_INTRO_DONE:Fire(true)
@@ -11855,40 +11883,44 @@ end
 
 task.spawn(function()
         local ok, err = pcall(function()
-                -- PHASE 1 (invisible): decode + write + register local assets
                 local sheetIds = table.create(CONFIG.SHEETS)
+                local names = table.create(CONFIG.SHEETS)
                 for s = 1, CONFIG.SHEETS do
-                        local name = string.format("qeyada_sheet_%02d.jpg", s)
-                        writefile(name, b64decode(SHEET_B64[s]))
-                        local id = getcustomasset(name)
+                        names[s] = string.format("qeyada_sheet_%02d.jpg", s)
+                end
+
+                local function prepareSheet(s)
+                        writefile(names[s], b64decode(SHEET_B64[s], EXPECT_SHEETS[s]))
+                        local id = getcustomasset(names[s])
                         if typeof(id) ~= "string" or id == "" then
                                 error("getcustomasset failed for sheet " .. s)
                         end
                         sheetIds[s] = id
+                        return id
                 end
-                writefile(CONFIG.AUDIO_FILE, b64decode(AUDIO_B64))
+
+                -- PHASE 1a: ONLY sheet 1 + audio -> fastest possible playback
+                prepareSheet(1)
+
+                writefile(CONFIG.AUDIO_FILE, b64decode(AUDIO_B64, EXPECT_AUDIO))
                 local audioId = getcustomasset(CONFIG.AUDIO_FILE)
                 if typeof(audioId) ~= "string" or audioId == "" then
                         error("getcustomasset returned nothing for audio")
                 end
 
-                -- PHASE 2: one ImageLabel per sheet; they stay alive for the whole
-                -- playback (double as texture warm-up -> zero re-decode hitches)
-                local labels = table.create(CONFIG.SHEETS)
-                for s = 1, CONFIG.SHEETS do
-                        local im = Instance.new("ImageLabel")
-                        im.Name = "IntroSheet" .. s
-                        im.BackgroundTransparency = 1
-                        im.AnchorPoint = Vector2.new(0.5, 0.5)
-                        im.Position = UDim2.fromScale(0.5, 0.5)
-                        im.ImageRectSize = Vector2.new(CONFIG.TW, CONFIG.TH)
-                        im.ImageRectOffset = Vector2.new(0, 0)
-                        im.Image = sheetIds[s]
-                        im.Visible = false
-                        im.ZIndex = 4
-                        im.Parent = gui
-                        labels[s] = im
-                end
+                -- PHASE 2: display label VISIBLE immediately, never gated on
+                -- IsLoaded (the engine decodes on demand, like proven v4)
+                local display = Instance.new("ImageLabel")
+                display.Name = "IntroDisplay"
+                display.BackgroundTransparency = 1
+                display.AnchorPoint = Vector2.new(0.5, 0.5)
+                display.Position = UDim2.fromScale(0.5, 0.5)
+                display.ImageRectSize = Vector2.new(CONFIG.TW, CONFIG.TH)
+                display.ImageRectOffset = Vector2.new(0, 0)
+                display.Image = sheetIds[1]
+                display.Visible = true
+                display.ZIndex = 4
+                display.Parent = gui
 
                 local function fitFrame()
                         local vp = gui.AbsoluteSize
@@ -11897,40 +11929,19 @@ task.spawn(function()
                                 if cam then vp = cam.ViewportSize end
                         end
                         local scale = math.max(vp.X / CONFIG.TW, vp.Y / CONFIG.TH)
-                        local sz = UDim2.fromOffset(math.ceil(CONFIG.TW * scale), math.ceil(CONFIG.TH * scale))
-                        for s = 1, CONFIG.SHEETS do
-                                labels[s].Size = sz
-                        end
+                        display.Size = UDim2.fromOffset(math.ceil(CONFIG.TW * scale), math.ceil(CONFIG.TH * scale))
                 end
                 fitFrame()
                 gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(fitFrame)
 
-                local sound = Instance.new("Sound")
+                sound = Instance.new("Sound")
                 sound.Name = "IntroAudio"
                 sound.Volume = 1
                 sound.SoundId = audioId
                 sound.Parent = gui
 
-                -- wait ONLY for the first sheets (needed right now); the rest keep
-                -- decoding in the background during playback (sheet 2 is only
-                -- needed 0.5s in, sheet 15 only at 7.0s)
-                local need = math.min(2, CONFIG.SHEETS)
-                local t0 = os.clock()
-                while os.clock() - t0 < 2.5 do
-                        local ready = true
-                        for s = 1, need do
-                                if not labels[s].IsLoaded then
-                                        ready = false
-                                        break
-                                end
-                        end
-                        if ready then
-                                break
-                        end
-                        task.wait(0.02)
-                end
-
-                -- PHASE 3: play - video appears instantly, audio in sync
+                -- PHASE 3: play immediately (frames appear as they decode,
+                -- audio and video share the same clock -> no desync possible)
                 sound.TimePosition = 0
                 sound:Play()
 
@@ -11958,29 +11969,56 @@ task.spawn(function()
                         if idx ~= lastIdx then
                                 lastIdx = idx
                                 local sh = idx // CONFIG.TILES + 1
-                                local tile = idx % CONFIG.TILES
-                                local im = labels[sh]
-                                if im and im.IsLoaded then
+                                local id = sheetIds[sh]
+                                if id then
+                                        local tile = idx % CONFIG.TILES
                                         if sh ~= lastSheet then
-                                                if lastSheet >= 1 and labels[lastSheet] then
-                                                        labels[lastSheet].Visible = false
-                                                end
                                                 lastSheet = sh
-                                                im.Visible = true
-                                                if not firstShown then
-                                                        firstShown = true
-                                                        black.Visible = false
-                                                end
+                                                display.Image = id
                                         end
-                                        im.ImageRectOffset = Vector2.new(
+                                        display.ImageRectOffset = Vector2.new(
                                                 (tile % CONFIG.COLS) * CONFIG.TW,
                                                 (tile // CONFIG.COLS) * CONFIG.PITCH
                                         )
+                                        if not firstShown then
+                                                firstShown = true
+                                                black.Visible = false
+                                        end
                                 end
                         end
                 end)
 
-                task.delay(CONFIG.DUR + 3, function()
+                -- watchdog: if the very first frame never rendered, say so
+                -- clearly instead of staying black forever
+                task.delay(5, function()
+                        if not finished and not firstShown then
+                                failStop("video texture did not render (sheet 1) - screenshot this + your executor name")
+                        end
+                end)
+
+                -- PHASE 4: sheets 2..15 stream in during playback, one per
+                -- yield so the frame pacing stays smooth; hidden warmer labels
+                -- help on executors that decode hidden images
+                local warmers = table.create(CONFIG.SHEETS)
+                task.spawn(function()
+                        for s = 2, CONFIG.SHEETS do
+                                local ok2, err2 = pcall(prepareSheet, s)
+                                if ok2 then
+                                        local im = Instance.new("ImageLabel")
+                                        im.Name = "IntroWarm" .. s
+                                        im.Visible = false
+                                        im.BackgroundTransparency = 1
+                                        im.Image = sheetIds[s]
+                                        im.Parent = gui
+                                        warmers[s] = im
+                                else
+                                        warn("[QEYADA INTRO] sheet " .. s .. ": " .. tostring(err2))
+                                end
+                                task.wait(0.12)
+                        end
+                end)
+
+                task.delay(CONFIG.DUR + 4, function()
                         if not finished then
                                 finish()
                         end
@@ -11989,16 +12027,8 @@ task.spawn(function()
 
         if not ok then
                 warn("[QEYADA INTRO] " .. tostring(err))
-                finished = true
-                pcall(function() gui:Destroy() end)
-                local execName = ""
-                if typeof(identifyexecutor) == "function" then
-                        pcall(function()
-                                execName = tostring(identifyexecutor())
-                        end)
-                end
-                makeErrorGui(tostring(err) .. (execName ~= "" and ("  [" .. execName .. "]") or ""))
+                failStop(tostring(err))
         end
 end)
 
-print("[QEYADA INTRO] v5 running - QEYADA_INTRO_STOP() to cancel")
+print("[QEYADA INTRO] v6 running - QEYADA_INTRO_STOP() to cancel")
