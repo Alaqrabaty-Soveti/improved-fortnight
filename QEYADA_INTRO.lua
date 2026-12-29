@@ -11832,12 +11832,35 @@ overlay.Parent = gui
 
 ------------------------------------------------------------------ run
 
+-- v7 playback model (fixes v6 "sound but no video" and "video repeats"):
+--   1. EVERYTHING is decoded and force-preloaded while the screen is still
+--      black, with a tiny progress text, so nothing ever loads mid-video.
+--   2. The first frame is truly rendered BEFORE any audio starts: the sound
+--      and the visible video always begin together.
+--   3. One single play. No loop, no restart, no modulo wrap. Re-executing
+--      the loader cleanly kills the previous instance instead of doubling
+--      the audio.
+--   4. Files written by an earlier successful run are reused, so the second
+--      run starts much faster.
+
+-- generation token: a stale run from an older execution must never delete
+-- the files or GUI of a newer run
+local RUN_TOKEN = tostring(os.clock()) .. "-" .. tostring(math.random(100000, 999999))
+genv.QEYADA_INTRO_RUN = RUN_TOKEN
+
+-- kill any instance left over from a previous execution (prevents doubled
+-- audio / overlapping intros when the user runs the loadstring again)
+if typeof(genv.QEYADA_INTRO_STOP) == "function" then
+        pcall(genv.QEYADA_INTRO_STOP)
+        task.wait(0.15)
+end
+
 local finished = false
 local sound = nil
 
 local function cleanupFiles()
         pcall(function()
-                if typeof(delfile) == "function" then
+                if typeof(delfile) == "function" and genv.QEYADA_INTRO_RUN == RUN_TOKEN then
                         for s = 1, CONFIG.SHEETS do
                                 delfile(string.format("qeyada_sheet_%02d.jpg", s))
                         end
@@ -11865,11 +11888,13 @@ local function finish()
         end
         finished = true
         pcall(function()
+                if sound then sound:Stop() end
+        end)
+        pcall(function()
                 TweenSvc:Create(overlay, TweenInfo.new(CONFIG.FADE_OUT), { BackgroundTransparency = 0 }):Play()
         end)
         task.wait(CONFIG.FADE_OUT)
         pcall(function() gui:Destroy() end)
-        cleanupFiles()
         print("[QEYADA INTRO] finished")
         if typeof(genv.QEYADA_INTRO_DONE) == "Instance" and genv.QEYADA_INTRO_DONE:IsA("BindableEvent") then
                 genv.QEYADA_INTRO_DONE:Fire(true)
@@ -11881,26 +11906,60 @@ genv.QEYADA_INTRO_STOP = function()
         pcall(function() gui:Destroy() end)
 end
 
+genv.QEYADA_INTRO_CLEAN = cleanupFiles
+
 task.spawn(function()
         local ok, err = pcall(function()
-                local sheetIds = table.create(CONFIG.SHEETS)
+                local ContentProvider = game:GetService("ContentProvider")
                 local names = table.create(CONFIG.SHEETS)
                 for s = 1, CONFIG.SHEETS do
                         names[s] = string.format("qeyada_sheet_%02d.jpg", s)
                 end
 
-                local function prepareSheet(s)
-                        writefile(names[s], b64decode(SHEET_B64[s], EXPECT_SHEETS[s]))
+                -- tiny dim progress text on the black screen, removed at play
+                local prog = Instance.new("TextLabel")
+                prog.Name = "IntroProgress"
+                prog.AnchorPoint = Vector2.new(0.5, 1)
+                prog.Position = UDim2.fromScale(0.5, 0.94)
+                prog.Size = UDim2.fromOffset(240, 22)
+                prog.BackgroundTransparency = 1
+                prog.Font = Enum.Font.Gotham
+                prog.TextSize = 14
+                prog.TextColor3 = Color3.fromRGB(115, 115, 115)
+                prog.Text = "Loading 0/" .. CONFIG.SHEETS
+                prog.ZIndex = 5
+                prog.Parent = gui
+
+                local function setProg(t)
+                        pcall(function() prog.Text = t end)
+                end
+
+                -- PHASE 1: decode + write + register every sheet, one yield
+                -- per sheet so the game never freezes. Files from an earlier
+                -- successful run are reused (instant restarts).
+                local sheetIds = table.create(CONFIG.SHEETS)
+                for s = 1, CONFIG.SHEETS do
+                        local reused = false
+                        if typeof(isfile) == "function" and isfile(names[s]) then
+                                local okr, data = pcall(readfile, names[s])
+                                if okr and typeof(data) == "string" and #data == EXPECT_SHEETS[s] then
+                                        reused = true
+                                end
+                        end
+                        if not reused then
+                                writefile(names[s], b64decode(SHEET_B64[s], EXPECT_SHEETS[s]))
+                        end
                         local id = getcustomasset(names[s])
                         if typeof(id) ~= "string" or id == "" then
                                 error("getcustomasset failed for sheet " .. s)
                         end
                         sheetIds[s] = id
-                        return id
+                        setProg("Loading " .. s .. "/" .. CONFIG.SHEETS)
+                        if finished then
+                                return
+                        end
+                        task.wait()
                 end
-
-                -- PHASE 1a: ONLY sheet 1 + audio -> fastest possible playback
-                prepareSheet(1)
 
                 writefile(CONFIG.AUDIO_FILE, b64decode(AUDIO_B64, EXPECT_AUDIO))
                 local audioId = getcustomasset(CONFIG.AUDIO_FILE)
@@ -11908,19 +11967,23 @@ task.spawn(function()
                         error("getcustomasset returned nothing for audio")
                 end
 
-                -- PHASE 2: display label VISIBLE immediately, never gated on
-                -- IsLoaded (the engine decodes on demand, like proven v4)
-                local display = Instance.new("ImageLabel")
-                display.Name = "IntroDisplay"
-                display.BackgroundTransparency = 1
-                display.AnchorPoint = Vector2.new(0.5, 0.5)
-                display.Position = UDim2.fromScale(0.5, 0.5)
-                display.ImageRectSize = Vector2.new(CONFIG.TW, CONFIG.TH)
-                display.ImageRectOffset = Vector2.new(0, 0)
-                display.Image = sheetIds[1]
-                display.Visible = true
-                display.ZIndex = 4
-                display.Parent = gui
+                -- PHASE 2: one hidden ImageLabel per sheet, stacked
+                local labels = table.create(CONFIG.SHEETS)
+                for s = 1, CONFIG.SHEETS do
+                        local im = Instance.new("ImageLabel")
+                        im.Name = "IntroFrame" .. s
+                        im.BackgroundTransparency = 1
+                        im.AnchorPoint = Vector2.new(0.5, 0.5)
+                        im.Position = UDim2.fromScale(0.5, 0.5)
+                        im.Size = UDim2.fromOffset(CONFIG.TW, CONFIG.TH)
+                        im.ImageRectSize = Vector2.new(CONFIG.TW, CONFIG.TH)
+                        im.ImageRectOffset = Vector2.new(0, 0)
+                        im.Image = sheetIds[s]
+                        im.Visible = false
+                        im.ZIndex = 4
+                        im.Parent = gui
+                        labels[s] = im
+                end
 
                 local function fitFrame()
                         local vp = gui.AbsoluteSize
@@ -11929,7 +11992,11 @@ task.spawn(function()
                                 if cam then vp = cam.ViewportSize end
                         end
                         local scale = math.max(vp.X / CONFIG.TW, vp.Y / CONFIG.TH)
-                        display.Size = UDim2.fromOffset(math.ceil(CONFIG.TW * scale), math.ceil(CONFIG.TH * scale))
+                        local w = math.ceil(CONFIG.TW * scale)
+                        local h = math.ceil(CONFIG.TH * scale)
+                        for s = 1, CONFIG.SHEETS do
+                                labels[s].Size = UDim2.fromOffset(w, h)
+                        end
                 end
                 fitFrame()
                 gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(fitFrame)
@@ -11937,28 +12004,90 @@ task.spawn(function()
                 sound = Instance.new("Sound")
                 sound.Name = "IntroAudio"
                 sound.Volume = 1
+                sound.Looped = false
                 sound.SoundId = audioId
                 sound.Parent = gui
 
-                -- PHASE 3: play immediately (frames appear as they decode,
-                -- audio and video share the same clock -> no desync possible)
+                -- PHASE 3: force every texture into memory NOW, while the
+                -- screen is still black. PreloadAsync is the primary path;
+                -- IsLoaded polling is the fallback. This is the v4-proven
+                -- force-load step that v6 dropped.
+                local preloadDone = false
+                task.spawn(function()
+                        for s = 1, CONFIG.SHEETS, 3 do
+                                if finished then
+                                        return
+                                end
+                                local group = {}
+                                for k = s, math.min(s + 2, CONFIG.SHEETS) do
+                                        group[#group + 1] = labels[k]
+                                end
+                                local okp = pcall(function()
+                                        ContentProvider:PreloadAsync(group)
+                                end)
+                                if not okp then
+                                        return
+                                end
+                                if s + 2 >= CONFIG.SHEETS then
+                                        preloadDone = true
+                                end
+                                task.wait()
+                        end
+                end)
+
+                local t0 = os.clock()
+                while not finished and os.clock() - t0 < 20 do
+                        if preloadDone then
+                                break
+                        end
+                        local n = 0
+                        for s = 1, CONFIG.SHEETS do
+                                if labels[s].IsLoaded then
+                                        n = n + 1
+                                end
+                        end
+                        setProg("Ready " .. n .. "/" .. CONFIG.SHEETS)
+                        if n >= CONFIG.SHEETS then
+                                break
+                        end
+                        task.wait(0.25)
+                end
+                setProg("")
+
+                -- extra patience for the very first sheet (up to 10s), then
+                -- proceed best-effort: on-demand decode still shows frames
+                local w1 = os.clock()
+                while not finished and not labels[1].IsLoaded and os.clock() - w1 < 10 do
+                        task.wait(0.2)
+                end
+
+                -- PHASE 4: put the first frame truly on screen BEFORE audio
+                labels[1].ImageRectOffset = Vector2.new(0, 0)
+                labels[1].Visible = true
+                RunService.RenderStepped:Wait()
+                RunService.RenderStepped:Wait()
+                if finished then
+                        return
+                end
+
+                black.Visible = false
+                prog.Visible = false
+
                 sound.TimePosition = 0
                 sound:Play()
 
                 local startClock = os.clock()
                 local lastIdx, lastSheet = -1, -1
-                local firstShown = false
                 local conn
                 conn = RunService.RenderStepped:Connect(function()
                         if finished or not gui.Parent then
-                                conn:Disconnect()
+                                if conn then conn:Disconnect() end
                                 return
                         end
                         local el = os.clock() - startClock
                         local idx = math.floor(el * CONFIG.FPS)
                         if idx >= CONFIG.FRAMES then
-                                conn:Disconnect()
-                                task.wait(0.25)
+                                if conn then conn:Disconnect() end
                                 if not sound.IsPlaying then
                                         finish()
                                 else
@@ -11969,56 +12098,26 @@ task.spawn(function()
                         if idx ~= lastIdx then
                                 lastIdx = idx
                                 local sh = idx // CONFIG.TILES + 1
-                                local id = sheetIds[sh]
-                                if id then
+                                local im = labels[sh]
+                                if im then
                                         local tile = idx % CONFIG.TILES
                                         if sh ~= lastSheet then
+                                                if lastSheet >= 1 and labels[lastSheet] then
+                                                        labels[lastSheet].Visible = false
+                                                end
                                                 lastSheet = sh
-                                                display.Image = id
+                                                im.Visible = true
                                         end
-                                        display.ImageRectOffset = Vector2.new(
+                                        im.ImageRectOffset = Vector2.new(
                                                 (tile % CONFIG.COLS) * CONFIG.TW,
                                                 (tile // CONFIG.COLS) * CONFIG.PITCH
                                         )
-                                        if not firstShown then
-                                                firstShown = true
-                                                black.Visible = false
-                                        end
                                 end
                         end
                 end)
 
-                -- watchdog: if the very first frame never rendered, say so
-                -- clearly instead of staying black forever
-                task.delay(5, function()
-                        if not finished and not firstShown then
-                                failStop("video texture did not render (sheet 1) - screenshot this + your executor name")
-                        end
-                end)
-
-                -- PHASE 4: sheets 2..15 stream in during playback, one per
-                -- yield so the frame pacing stays smooth; hidden warmer labels
-                -- help on executors that decode hidden images
-                local warmers = table.create(CONFIG.SHEETS)
-                task.spawn(function()
-                        for s = 2, CONFIG.SHEETS do
-                                local ok2, err2 = pcall(prepareSheet, s)
-                                if ok2 then
-                                        local im = Instance.new("ImageLabel")
-                                        im.Name = "IntroWarm" .. s
-                                        im.Visible = false
-                                        im.BackgroundTransparency = 1
-                                        im.Image = sheetIds[s]
-                                        im.Parent = gui
-                                        warmers[s] = im
-                                else
-                                        warn("[QEYADA INTRO] sheet " .. s .. ": " .. tostring(err2))
-                                end
-                                task.wait(0.12)
-                        end
-                end)
-
-                task.delay(CONFIG.DUR + 4, function()
+                -- hard safety nets: one play only, never restarts
+                task.delay(CONFIG.DUR + 6, function()
                         if not finished then
                                 finish()
                         end
@@ -12031,4 +12130,12 @@ task.spawn(function()
         end
 end)
 
-print("[QEYADA INTRO] v6 running - QEYADA_INTRO_STOP() to cancel")
+-- stuck watchdog: if playback never started (still loading after 40s),
+-- report it clearly instead of sitting silent forever
+task.delay(40, function()
+        if not finished and (sound == nil or not sound.IsPlaying) then
+                failStop("loading stuck after 40s - screenshot this + your executor name")
+        end
+end)
+
+print("[QEYADA INTRO] v7 running - QEYADA_INTRO_STOP() to cancel")
