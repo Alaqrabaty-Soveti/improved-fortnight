@@ -11832,18 +11832,20 @@ overlay.Parent = gui
 
 ------------------------------------------------------------------ run
 
--- v9 payload model ("video the moment I press Execute"):
---   1. NO loading text anywhere. Black cover instantly, then the video.
---   2. Fast path: files from an earlier successful run are reused, so
---      registration takes a fraction of a second.
---   3. Only sheets 1-2 are warmed before playback (a fraction of a
---      second); sheets 3-15 decode in the background DURING playback,
---      rendered underneath the display, so nothing is ever decoded at
---      the moment it is shown (no stutters, no chunks).
---   4. A backdrop label always holds the last ready sheet, so a moment of
---      unfinished decode shows a brief hold, never black, never the game.
---   5. No jump-cuts after device hitches (max 3 frames per rendered frame).
---   6. One single play; re-execution kills the previous instance.
+-- v10 "BUILT-IN MOTION ENGINE":
+--   The moment you press Execute you SEE a real motion-graphics scene
+--   (letters punching in, sparks, shockwave, screen shake, sweep lines)
+--   with embedded sound effects - generated 100% by code, ZERO loading
+--   of anything. While that plays, the video sheets decode in the
+--   background; the scene then hands over to the video with a flash
+--   + riser, first frame drawn BEFORE audio (v8-proven pattern).
+--   - no loading text anywhere, no static black screen, ever
+--   - one single play; re-execution kills the previous instance
+--   - built-in libraries below are self-contained (works on Delta):
+--       MOTION: 24 easing curves + custom tween + seq timeline
+--       DESIGN: war palette + lerpColor + gradient/stroke helpers
+--       VFX:    sparks, shockwave, flash, shake, sweep lines
+--       SFX:    5 tiny embedded mp3s (whoosh/impact/riser/tick/sparkle)
 
 -- generation token: a stale run from an older execution must never delete
 -- the files or GUI of a newer run
@@ -11858,6 +11860,8 @@ end
 
 local finished = false
 local sound = nil
+local handoffStarted = false
+local sceneClock = os.clock()
 
 local function cleanupFiles()
         pcall(function()
@@ -11866,6 +11870,9 @@ local function cleanupFiles()
                                 delfile(string.format("qeyada_sheet_%02d.jpg", s))
                         end
                         delfile(CONFIG.AUDIO_FILE)
+                        for _, f in pairs(SFX_FILE) do
+                                delfile(f)
+                        end
                 end
         end)
 end
@@ -11908,6 +11915,538 @@ genv.QEYADA_INTRO_STOP = function()
 end
 
 genv.QEYADA_INTRO_CLEAN = cleanupFiles
+
+------------------------------------------------------------------ MOTION library (built-in)
+
+-- DESIGN: war palette (crimson / gold theme of the intro)
+local DESIGN = {
+        crimson = Color3.fromRGB(179, 18, 27),
+        ember = Color3.fromRGB(232, 74, 32),
+        gold = Color3.fromRGB(232, 184, 58),
+        amber = Color3.fromRGB(255, 209, 102),
+        ivory = Color3.fromRGB(247, 243, 232),
+        charcoal = Color3.fromRGB(12, 10, 10),
+}
+
+local function lerpColor(a, b, k)
+        return Color3.new(
+                a.R + (b.R - a.R) * k,
+                a.G + (b.G - a.G) * k,
+                a.B + (b.B - a.B) * k
+        )
+end
+
+-- 24 easing curves (in / out / in-out)
+local EASE = {}
+EASE.linear = function(t) return t end
+EASE.quadIn = function(t) return t * t end
+EASE.quadOut = function(t) return t * (2 - t) end
+EASE.quadInOut = function(t)
+        if t < 0.5 then return 2 * t * t end
+        local u = -2 * t + 2
+        return 1 - u * u / 2
+end
+EASE.cubicIn = function(t) return t * t * t end
+EASE.cubicOut = function(t) local u = 1 - t return 1 - u * u * u end
+EASE.cubicInOut = function(t)
+        if t < 0.5 then return 4 * t * t * t end
+        local u = -2 * t + 2
+        return 1 - u * u * u / 2
+end
+EASE.quartIn = function(t) return t * t * t * t end
+EASE.quartOut = function(t) local u = 1 - t return 1 - u * u * u * u end
+EASE.quintIn = function(t) return t * t * t * t * t end
+EASE.quintOut = function(t) local u = 1 - t return 1 - u * u * u * u * u end
+EASE.sineIn = function(t) return 1 - math.cos(t * math.pi / 2) end
+EASE.sineOut = function(t) return math.sin(t * math.pi / 2) end
+EASE.sineInOut = function(t) return -(math.cos(math.pi * t) - 1) / 2 end
+EASE.expoIn = function(t)
+        if t <= 0 then return 0 end
+        return 2 ^ (10 * (t - 1))
+end
+EASE.expoOut = function(t)
+        if t >= 1 then return 1 end
+        return 1 - 2 ^ (-10 * t)
+end
+EASE.circIn = function(t) return 1 - math.sqrt(1 - t * t) end
+EASE.circOut = function(t)
+        local u = t - 1
+        return math.sqrt(1 - u * u)
+end
+EASE.backIn = function(t)
+        local c1 = 1.70158
+        local c3 = c1 + 1
+        return c3 * t * t * t - c1 * t * t
+end
+EASE.backOut = function(t)
+        local c1 = 1.70158
+        local c3 = c1 + 1
+        local u = t - 1
+        return 1 + c3 * u * u * u + c1 * u * u
+end
+EASE.elasticIn = function(t)
+        if t == 0 or t == 1 then return t end
+        local c4 = 2 * math.pi / 3
+        return -(2 ^ (10 * (t - 1))) * math.sin((t * 10 - 10.75) * c4)
+end
+EASE.elasticOut = function(t)
+        if t == 0 or t == 1 then return t end
+        local c4 = 2 * math.pi / 3
+        return 2 ^ (-10 * t) * math.sin((t * 10 - 0.75) * c4) + 1
+end
+local function bounceOut(t)
+        local n1 = 7.5625
+        local d1 = 2.75
+        if t < 1 / d1 then return n1 * t * t end
+        if t < 2 / d1 then
+                t = t - 1.5 / d1
+                return n1 * t * t + 0.75
+        end
+        if t < 2.5 / d1 then
+                t = t - 2.25 / d1
+                return n1 * t * t + 0.9375
+        end
+        t = t - 2.625 / d1
+        return n1 * t * t + 0.984375
+end
+EASE.bounceIn = function(t) return 1 - bounceOut(1 - t) end
+EASE.bounceOut = bounceOut
+EASE.bounceInOut = function(t)
+        if t < 0.5 then
+                return (1 - bounceOut(1 - 2 * t)) / 2
+        end
+        return (1 + bounceOut(2 * t - 1)) / 2
+end
+
+local function ease(name, t)
+        local fn = EASE[name] or EASE.linear
+        return fn(t)
+end
+
+-- custom tween: numbers / UDim / UDim2 / Color3, runs on RenderStepped,
+-- disconnects itself; onDone fires in a NEW thread so callbacks may Wait()
+local function tween(obj, props, dur, easeName, opts)
+        opts = opts or {}
+        task.delay(opts.delay or 0, function()
+                if finished or typeof(obj) ~= "Instance" or not obj.Parent then
+                        return
+                end
+                local from = {}
+                for k, v in pairs(props) do
+                        from[k] = obj[k]
+                end
+                local t0 = os.clock()
+                local conn
+                conn = RunService.RenderStepped:Connect(function()
+                        if finished or not obj.Parent then
+                                if conn then conn:Disconnect() end
+                                return
+                        end
+                        local t = (os.clock() - t0) / dur
+                        if t >= 1 then
+                                t = 1
+                        end
+                        local k = ease(easeName, t)
+                        for prop, to in pairs(props) do
+                                local fv = from[prop]
+                                local kind = typeof(to)
+                                if kind == "number" then
+                                        obj[prop] = fv + (to - fv) * k
+                                elseif kind == "UDim2" then
+                                        obj[prop] = UDim2.new(
+                                                fv.X.Scale + (to.X.Scale - fv.X.Scale) * k,
+                                                fv.X.Offset + (to.X.Offset - fv.X.Offset) * k,
+                                                fv.Y.Scale + (to.Y.Scale - fv.Y.Scale) * k,
+                                                fv.Y.Offset + (to.Y.Offset - fv.Y.Offset) * k
+                                        )
+                                elseif kind == "UDim" then
+                                        obj[prop] = UDim.new(
+                                                fv.Scale + (to.Scale - fv.Scale) * k,
+                                                fv.Offset + (to.Offset - fv.Offset) * k
+                                        )
+                                elseif kind == "Color3" then
+                                        obj[prop] = lerpColor(fv, to, k)
+                                end
+                        end
+                        if t >= 1 then
+                                conn:Disconnect()
+                                if opts.onDone then
+                                        task.spawn(opts.onDone)
+                                end
+                        end
+                end)
+        end)
+end
+
+-- MOTION seq: tiny timeline runner (steps: {wait = s} and/or {fn = func})
+local function seq(steps)
+        task.spawn(function()
+                for i = 1, #steps do
+                        local st = steps[i]
+                        if st.wait then
+                                task.wait(st.wait)
+                        end
+                        if finished then
+                                return
+                        end
+                        if st.fn then
+                                pcall(st.fn)
+                        end
+                end
+        end)
+end
+
+------------------------------------------------------------------ SFX library (5 embedded sounds)
+
+local SFX_B64 = {
+        whoosh = [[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]],
+        impact = [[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]],
+        riser = [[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]],
+        tick = [[SUQzBAAAAAAAIlRTU0UAAAAOAAADTGF2ZjYxLjcuMTAzAAAAAAAAAAAAAAD/83DAAAAAAAAAAAAASW5mbwAAAA8AAAAFAAAESABVVVVVVVVVVVVVVVVVVVVVVVVVf39/f39/f39/f39/f39/f39/f3+qqqqqqqqqqqqqqqqqqqqqqqqqqtXV1dXV1dXV1dXV1dXV1dXV1dXV//////////////////////////8AAAAATGF2YzYxLjE5AAAAAAAAAAAAAAAAJAL5AAAAAAAABEgMB7xtAAAAAAAAAAAAAAAAAP/zcMQAJRtWkk9BeAIAAUSRwAAn//Jfxv/8UpSlN3ve973vSlP///83ze970pAePKUpS79+/fv9qQggKsQ9HqQ0DoZHjAh6vj4gPKa+KUpTWb3prN73/u8iU//96UgRKU/pe994o8eRL3v6QHlKb9IDx5TUNkeahv37/eH7++KPHlMvIlKPGBkiQ0MUDJTX/u8eRNZveG/eRNXfvwf/y8oCCnAHAJAJAJAIAPeHHuZS6ZZvt8Fx//NyxBQrK37vH4eBAj86Mye/I4WUf/IaOFEY7/IMTQpEMUhzPX61MzuRIFJJK6xTQzWusU0NKD5R8A1BHY549h6YsgSEYLjcFxDGlslikURPpNEyQU1RIKgxgXzFBZkUTcrEMIuaFYyeYtcmTEwPmR/UlWipcy0SaPGJFTQyQPmJqXiNKZcKfNq2ZS1JGSKLLVRSpalLRSqWXVEBU///RMisZP/wrf/////1OiicNkTE1WYmBAif//NyxBEn0z44AcCoAAsRAwUFQGBSBj0tgd5kAGrzABYjACAcAIGiiizhZQ5xARzRcozJEUEjIgROqSSMi8XjY6bLaZE8dLrKJovF5NExLpASemTomqjZJFFByZNUS6yknZVFFBjI2dI2WxSIqaookyTsxLpPGKJqiYsTQ5xqkkZJF42lInUTFnOEWIsXkUC8TRFi8RYvJJBX//qVQ+TOY+QATtU9Yk3jYp2f/mo/ycXefWXM0yXb//NyxBsqA+H4IDdRhWNeOznTuYXW0oeEH1rud9tEHwIAgXBMsAsKiCaCQebGi0ZsCqYwgkLC6TA2x2NRm1dnqSS0Fm3SW7o62XjlrqizHYOdpUq1Nm9mlamIaVidCx5vxPA88w6LUpmFdYdacYMckx4ZZekdRWavJ1lYv7VB9SqCsX1KTFfzXI6J2VmlFmovhgVFOwtdUN83KaTUmpNDWOTUilJsjv//z/n/+1JqSxxIZyanSAgo//NyxB0hSmXMAB6HhYArtLMzrAiQCDAgcrNcRNzGM9nEF00zQ2IsmmgZUBgK0o3Kc4zMT8tlVe93bOrUp9Jqhq0Mv//87DL2qGrWkdzJgsRLb/u3skiiBMpMGHFUUpL//0spLf0q38qqSlv///sLEhxVFW7+KkxBTUUzLjEwMKqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq]],
+        sparkle = [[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]],
+}
+local SFX_EXPECT = {
+        whoosh = 4614,
+        impact = 4614,
+        riser = 8088,
+        tick = 1140,
+        sparkle = 1871,
+}
+local SFX_FILE = {
+        whoosh = "qeyada_sfx_whoosh.mp3",
+        impact = "qeyada_sfx_impact.mp3",
+        riser = "qeyada_sfx_riser.mp3",
+        tick = "qeyada_sfx_tick.mp3",
+        sparkle = "qeyada_sfx_sparkle.mp3",
+}
+
+local sfxIds = {}
+local sfxSounds = {}
+local sfxReady = false
+
+local function prepareSfx()
+        if sfxReady or typeof(writefile) ~= "function" then
+                return
+        end
+        task.spawn(function()
+                for name, b64 in pairs(SFX_B64) do
+                        if finished then
+                                return
+                        end
+                        pcall(function()
+                                local data = b64decode(b64, SFX_EXPECT[name])
+                                writefile(SFX_FILE[name], data)
+                                sfxIds[name] = getcustomasset(SFX_FILE[name])
+                        end)
+                end
+                sfxReady = true
+        end)
+end
+
+-- play an embedded sfx (sound instance is reused so rapid ticks work)
+local function sfx(name, vol, speed)
+        if not sfxIds[name] then
+                return
+        end
+        task.spawn(function()
+                pcall(function()
+                        local s = sfxSounds[name]
+                        if not s then
+                                s = Instance.new("Sound")
+                                s.Name = "QESfx" .. name
+                                s.Looped = false
+                                s.SoundId = sfxIds[name]
+                                s.Parent = gui
+                                sfxSounds[name] = s
+                        end
+                        s.Volume = vol or 1
+                        s.PlaybackSpeed = speed or 1
+                        s.TimePosition = 0
+                        s:Play()
+                end)
+        end)
+end
+
+------------------------------------------------------------------ VFX library (built-in shapes + effects)
+
+local MotionRoot = Instance.new("Frame")
+MotionRoot.Name = "QEMotionRoot"
+MotionRoot.Size = UDim2.fromScale(1, 1)
+MotionRoot.BackgroundTransparency = 1
+MotionRoot.BorderSizePixel = 0
+MotionRoot.ZIndex = 6
+MotionRoot.Parent = gui
+
+local function viewport()
+        local vp = gui.AbsoluteSize
+        if vp.X <= 1 or vp.Y <= 1 then
+                local cam = workspace.CurrentCamera
+                if cam then
+                        vp = cam.ViewportSize
+                end
+        end
+        return vp
+end
+
+-- shockwave ring (expanding circle)
+local function shockwave(cx, cy, color, maxSize)
+        local ring = Instance.new("Frame")
+        ring.BorderSizePixel = 0
+        ring.AnchorPoint = Vector2.new(0.5, 0.5)
+        ring.Position = UDim2.fromOffset(cx, cy)
+        ring.Size = UDim2.fromOffset(6, 6)
+        ring.BackgroundColor3 = color or DESIGN.gold
+        ring.BackgroundTransparency = 0.2
+        ring.ZIndex = 6
+        ring.Parent = MotionRoot
+        local corner = Instance.new("UICorner")
+        corner.CornerRadius = UDim.new(1, 0)
+        corner.Parent = ring
+        local full = maxSize or math.max(260, math.min(viewport().X, viewport().Y) * 0.55)
+        tween(ring, { Size = UDim2.fromOffset(full, full), BackgroundTransparency = 1 }, 0.5, "expoOut", {
+                onDone = function() pcall(function() ring:Destroy() end) end,
+        })
+end
+
+-- spark particles flying out with gravity
+local function sparks(cx, cy, count)
+        for i = 1, count do
+                local p = Instance.new("Frame")
+                p.BorderSizePixel = 0
+                p.ZIndex = 6
+                p.BackgroundColor3 = (i % 3 == 0) and DESIGN.crimson or DESIGN.amber
+                local sz = 3 + math.random() * 5
+                p.Size = UDim2.fromOffset(sz, sz)
+                p.Position = UDim2.fromOffset(cx, cy)
+                p.Rotation = math.random() * 90
+                p.Parent = MotionRoot
+                local ang = math.random() * math.pi * 2
+                local dist = 55 + math.random() * 135
+                tween(p, {
+                        Position = UDim2.fromOffset(
+                                cx + math.cos(ang) * dist,
+                                cy + math.sin(ang) * dist + 55
+                        ),
+                        BackgroundTransparency = 1,
+                        Size = UDim2.fromOffset(1, 1),
+                }, 0.5 + math.random() * 0.35, "quadOut", {
+                        onDone = function() pcall(function() p:Destroy() end) end,
+                })
+        end
+end
+
+-- screen flash (rise to opaque -> optional peak callback -> fade away)
+local function flash(toColor, riseDur, fadeDur, onPeak)
+        local f = Instance.new("Frame")
+        f.Name = "QEFlash"
+        f.BorderSizePixel = 0
+        f.Size = UDim2.fromScale(1, 1)
+        f.BackgroundColor3 = toColor
+        f.BackgroundTransparency = 1
+        f.ZIndex = 9 -- above motion (6) and black cover (8), below overlay (10)
+        f.Parent = gui
+        tween(f, { BackgroundTransparency = 0 }, riseDur, "quadIn", {
+                onDone = function()
+                        if onPeak then
+                                pcall(onPeak)
+                        end
+                        tween(f, { BackgroundTransparency = 1 }, fadeDur, "quadOut", {
+                                onDone = function() pcall(function() f:Destroy() end) end,
+                        })
+                end,
+        })
+end
+
+-- screen shake (jitters the whole motion layer, then resets)
+local function shake(power, dur)
+        task.spawn(function()
+                local t0 = os.clock()
+                while os.clock() - t0 < dur and not finished do
+                        RunService.RenderStepped:Wait()
+                        local damp = 1 - (os.clock() - t0) / dur
+                        local d = damp * power
+                        pcall(function()
+                                MotionRoot.Position = UDim2.fromOffset(
+                                        (math.random() * 2 - 1) * d,
+                                        (math.random() * 2 - 1) * d
+                                )
+                        end)
+                end
+                pcall(function()
+                        MotionRoot.Position = UDim2.new(0, 0, 0, 0)
+                end)
+        end)
+end
+
+-- sweep lines: fast crimson/gold streaks crossing the screen
+local function sweepLines()
+        for i = 1, 3 do
+                local ln = Instance.new("Frame")
+                ln.BorderSizePixel = 0
+                ln.Size = UDim2.new(1, 0, 0, 2 + i)
+                ln.BackgroundColor3 = (i % 2 == 0) and DESIGN.gold or DESIGN.crimson
+                ln.BackgroundTransparency = 0.35
+                ln.ZIndex = 6
+                ln.Position = UDim2.fromScale(0, -0.03)
+                ln.Parent = MotionRoot
+                tween(ln, {
+                        Position = UDim2.fromScale(0, 1.03),
+                        BackgroundTransparency = 0.9,
+                }, 0.28 + i * 0.09, "quadIn", {
+                        delay = 0.07 * i,
+                        onDone = function() pcall(function() ln:Destroy() end) end,
+                })
+        end
+end
+
+------------------------------------------------------------------ SCENE: title / subtitle / line
+
+local LETTERS = { "Q", "E", "Y", "A", "D", "A" }
+local letterLabels = {}
+local letterStrokes = {}
+local letterPos = {}
+local subtitle, titleLine
+
+local function layoutTitle()
+        local vp = viewport()
+        local ts = math.clamp(vp.X * 0.082, 50, 116)
+        local sp = ts * 0.62
+        local totalW = (#LETTERS - 1) * sp
+        local x0 = vp.X / 2 - totalW / 2
+        local y0 = vp.Y / 2 - ts * 0.9
+        for i = 1, #LETTERS do
+                local l = letterLabels[i]
+                if l then
+                        l.TextSize = ts
+                        l.Size = UDim2.fromOffset(sp, ts * 1.35)
+                        letterPos[i] = UDim2.fromOffset(x0 + (i - 1) * sp, y0)
+                        l.Position = letterPos[i]
+                        if letterStrokes[i] then
+                                letterStrokes[i].Thickness = math.max(1, ts * 0.018)
+                        end
+                end
+        end
+        if subtitle then
+                subtitle.Position = UDim2.fromOffset(vp.X / 2, y0 + ts * 1.9)
+                subtitle.TextSize = math.clamp(ts * 0.21, 12, 20)
+        end
+        if titleLine then
+                titleLine.Position = UDim2.fromOffset(vp.X / 2, y0 + ts * 2.35)
+        end
+end
+
+for i = 1, #LETTERS do
+        local l = Instance.new("TextLabel")
+        l.Name = "QELetter" .. i
+        l.AnchorPoint = Vector2.new(0.5, 0.5)
+        l.BackgroundTransparency = 1
+        l.Font = Enum.Font.GothamBlack
+        l.Text = LETTERS[i]
+        l.TextColor3 = DESIGN.gold
+        l.TextTransparency = 1
+        l.ZIndex = 6
+        l.Parent = MotionRoot
+        local grad = Instance.new("UIGradient")
+        grad.Rotation = 90
+        grad.Color = ColorSequence.new({
+                ColorSequenceKeypoint.new(0, DESIGN.ivory),
+                ColorSequenceKeypoint.new(0.55, DESIGN.gold),
+                ColorSequenceKeypoint.new(1, DESIGN.ember),
+        })
+        grad.Parent = l
+        local st = Instance.new("UIStroke")
+        st.Color = DESIGN.crimson
+        st.Thickness = 2
+        st.Transparency = 1
+        st.Parent = l
+        letterLabels[i] = l
+        letterStrokes[i] = st
+end
+
+subtitle = Instance.new("TextLabel")
+subtitle.Name = "QESubtitle"
+subtitle.AnchorPoint = Vector2.new(0.5, 0.5)
+subtitle.BackgroundTransparency = 1
+subtitle.Font = Enum.Font.GothamBold
+subtitle.Text = "I N T R O   S E Q U E N C E"
+subtitle.TextColor3 = DESIGN.amber
+subtitle.TextTransparency = 1
+subtitle.ZIndex = 6
+subtitle.Parent = MotionRoot
+
+titleLine = Instance.new("Frame")
+titleLine.Name = "QELine"
+titleLine.AnchorPoint = Vector2.new(0.5, 0.5)
+titleLine.Size = UDim2.fromOffset(0, 3)
+titleLine.BackgroundColor3 = DESIGN.gold
+titleLine.BackgroundTransparency = 0.25
+titleLine.BorderSizePixel = 0
+titleLine.ZIndex = 6
+titleLine.Parent = MotionRoot
+local lineGrad = Instance.new("UIGradient")
+lineGrad.Rotation = 0
+lineGrad.Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, DESIGN.crimson),
+        ColorSequenceKeypoint.new(0.5, DESIGN.gold),
+        ColorSequenceKeypoint.new(1, DESIGN.crimson),
+})
+lineGrad.Parent = titleLine
+
+layoutTitle()
+gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(layoutTitle)
+
+local function punchLetter(i)
+        local l = letterLabels[i]
+        local st = letterStrokes[i]
+        if not l then
+                return
+        end
+        sfx("tick", 0.45, 0.9 + math.random() * 0.35)
+        l.TextTransparency = 1
+        st.Transparency = 1
+        l.Position = letterPos[i] + UDim2.fromOffset(0, -16)
+        tween(l, { TextTransparency = 0 }, 0.1, "quadOut")
+        tween(st, { Transparency = 0.3 }, 0.1, "quadOut")
+        tween(l, { Position = letterPos[i] }, 0.5, "backOut")
+end
+
+-- ambient breathing of the title until handoff
+task.spawn(function()
+        while not handoffStarted and not finished do
+                task.wait(0.7)
+                if handoffStarted or finished then
+                        return
+                end
+                for i = 1, #LETTERS do
+                        tween(letterLabels[i], { TextTransparency = 0.15 }, 0.55, "sineInOut")
+                end
+                task.wait(0.55)
+                if handoffStarted or finished then
+                        return
+                end
+                for i = 1, #LETTERS do
+                        tween(letterLabels[i], { TextTransparency = 0 }, 0.55, "sineInOut")
+                end
+                if not handoffStarted and not finished then
+                        sfx("sparkle", 0.14, 1 + math.random() * 0.2)
+                end
+        end
+end)
+
+-- ambient drifting sparks around the title until handoff
+task.spawn(function()
+        local vp0 = viewport()
+        while not handoffStarted and not finished do
+                task.wait(0.9)
+                if handoffStarted or finished then
+                        return
+                end
+                local vp = viewport()
+                sparks(vp.X * (0.15 + math.random() * 0.7), vp.Y * (0.2 + math.random() * 0.35), 4)
+        end
+end)
+
+------------------------------------------------------------------ asset pipeline (v9-proven, runs BEHIND the motion scene)
 
 task.spawn(function()
         local ok, err = pcall(function()
@@ -11971,9 +12510,7 @@ task.spawn(function()
                         error("getcustomasset returned nothing for audio")
                 end
 
-                -- PHASE 2: instances. One display on top; warm labels below
-                -- are covered by it and used to force texture decoding; a
-                -- backdrop below them holds the last ready sheet.
+                -- PHASE 2: instances (display + backdrop + warmers), as in v9
                 local function newImage(name, zIndex)
                         local im = Instance.new("ImageLabel")
                         im.Name = name
@@ -12025,9 +12562,7 @@ task.spawn(function()
                 sound.SoundId = audioId
                 sound.Parent = gui
 
-                -- PHASE 3: warm ONLY the first two sheets (a fraction of a
-                -- second): render each once under the black cover so the
-                -- engine decodes it NOW
+                -- PHASE 3: warm ONLY the first two sheets (a fraction of a second)
                 black.ZIndex = 8
                 for s = 1, math.min(2, CONFIG.SHEETS) do
                         if finished then
@@ -12043,98 +12578,121 @@ task.spawn(function()
                 warm[1].Visible = false
                 backdrop.Visible = true
 
-                -- PHASE 4: first frame truly on screen BEFORE any audio
-                if finished then
-                        return
-                end
-                display.Visible = true
-                RunService.RenderStepped:Wait()
-                RunService.RenderStepped:Wait()
                 if finished then
                         return
                 end
 
-                black.Visible = false
+                -- HANDOFF: flash -> first frame drawn UNDER the flash -> audio
+                local function startPlayback()
+                        -- sheets 3..15 decode DURING playback (v9 pattern)
+                        task.spawn(function()
+                                for s = 3, CONFIG.SHEETS do
+                                        if finished then
+                                                return
+                                        end
+                                        pcall(function()
+                                                local w = warm[s]
+                                                w.Visible = true
+                                                RunService.RenderStepped:Wait()
+                                                local tw = os.clock()
+                                                while not w.IsLoaded and os.clock() - tw < 0.5 and not finished do
+                                                        RunService.RenderStepped:Wait()
+                                                end
+                                                backdrop.Image = sheetIds[s]
+                                                warm[s - 1].Visible = false
+                                        end)
+                                end
+                        end)
 
-                sound.TimePosition = 0
-                sound:Play()
+                        local startClock = os.clock()
+                        local lastIdx, lastSheet = -1, -1
+                        local conn
+                        conn = RunService.RenderStepped:Connect(function()
+                                if finished or not gui.Parent then
+                                        if conn then conn:Disconnect() end
+                                        return
+                                end
+                                local el = os.clock() - startClock
+                                local rawIdx = math.floor(el * CONFIG.FPS)
+                                if rawIdx >= CONFIG.FRAMES then
+                                        if conn then conn:Disconnect() end
+                                        if not sound.IsPlaying then
+                                                finish()
+                                        else
+                                                task.delay(1.2, function() finish() end)
+                                        end
+                                        return
+                                end
+                                if rawIdx ~= lastIdx then
+                                        -- never jump-cut after a device hitch (v9 pattern)
+                                        local drift = rawIdx - lastIdx
+                                        local target
+                                        if drift > 90 then
+                                                target = rawIdx
+                                        elseif drift > 3 then
+                                                target = lastIdx + 3
+                                        else
+                                                target = rawIdx
+                                        end
+                                        if target ~= lastIdx then
+                                                lastIdx = target
+                                                local sh = math.floor(target / CONFIG.TILES) + 1
+                                                if sh ~= lastSheet then
+                                                        lastSheet = sh
+                                                        display.Image = sheetIds[sh]
+                                                end
+                                                local tile = target % CONFIG.TILES
+                                                display.ImageRectOffset = Vector2.new(
+                                                        (tile % CONFIG.COLS) * CONFIG.TW,
+                                                        math.floor(tile / CONFIG.COLS) * CONFIG.PITCH
+                                                )
+                                        end
+                                end
+                        end)
 
-                -- sheets 3..15 decode DURING playback: each warmer is rendered
-                -- underneath the display (completely covered, zero visual
-                -- impact), then the backdrop keeps the newest ready sheet
-                task.spawn(function()
-                        for s = 3, CONFIG.SHEETS do
+                        -- hard safety nets: one play only, never restarts
+                        task.delay(CONFIG.DUR + 6, function()
+                                if not finished then
+                                        finish()
+                                end
+                        end)
+                end
+
+                local function handoff()
+                        if handoffStarted or finished then
+                                return
+                        end
+                        handoffStarted = true
+                        -- let the scene reach at least the impact moment (cinematic minimum)
+                        local elapsed = os.clock() - sceneClock
+                        if elapsed < 1.1 then
+                                task.wait(1.1 - elapsed)
+                        end
+                        if finished then
+                                return
+                        end
+                        sfx("riser", 0.7, 1.55)
+                        task.wait(0.22)
+                        if finished then
+                                return
+                        end
+                        flash(DESIGN.ivory, 0.18, 0.42, function()
+                                -- PEAK: screen fully covered - swap to video here
+                                pcall(function() MotionRoot.Visible = false end)
+                                display.Visible = true
+                                RunService.RenderStepped:Wait()
+                                RunService.RenderStepped:Wait()
                                 if finished then
                                         return
                                 end
-                                pcall(function()
-                                        local w = warm[s]
-                                        w.Visible = true
-                                        RunService.RenderStepped:Wait()
-                                        local tw = os.clock()
-                                        while not w.IsLoaded and os.clock() - tw < 0.5 and not finished do
-                                                RunService.RenderStepped:Wait()
-                                        end
-                                        backdrop.Image = sheetIds[s]
-                                        warm[s - 1].Visible = false
-                                end)
-                        end
-                end)
+                                -- first frame is truly drawn BEFORE audio (v8-proven)
+                                sound.TimePosition = 0
+                                sound:Play()
+                                startPlayback()
+                        end)
+                end
 
-                local startClock = os.clock()
-                local lastIdx, lastSheet = -1, -1
-                local conn
-                conn = RunService.RenderStepped:Connect(function()
-                        if finished or not gui.Parent then
-                                if conn then conn:Disconnect() end
-                                return
-                        end
-                        local el = os.clock() - startClock
-                        local rawIdx = math.floor(el * CONFIG.FPS)
-                        if rawIdx >= CONFIG.FRAMES then
-                                if conn then conn:Disconnect() end
-                                if not sound.IsPlaying then
-                                        finish()
-                                else
-                                        task.delay(1.2, function() finish() end)
-                                end
-                                return
-                        end
-                        if rawIdx ~= lastIdx then
-                                -- never jump-cut after a device hitch: catch up
-                                -- at most 3 frames per rendered frame; snap only
-                                -- if way behind (keeps audio sync)
-                                local drift = rawIdx - lastIdx
-                                local target
-                                if drift > 90 then
-                                        target = rawIdx
-                                elseif drift > 3 then
-                                        target = lastIdx + 3
-                                else
-                                        target = rawIdx
-                                end
-                                if target ~= lastIdx then
-                                        lastIdx = target
-                                        local sh = target // CONFIG.TILES + 1
-                                        if sh ~= lastSheet then
-                                                lastSheet = sh
-                                                display.Image = sheetIds[sh]
-                                        end
-                                        local tile = target % CONFIG.TILES
-                                        display.ImageRectOffset = Vector2.new(
-                                                (tile % CONFIG.COLS) * CONFIG.TW,
-                                                (tile // CONFIG.COLS) * CONFIG.PITCH
-                                        )
-                                end
-                        end
-                end)
-
-                -- hard safety nets: one play only, never restarts
-                task.delay(CONFIG.DUR + 6, function()
-                        if not finished then
-                                finish()
-                        end
-                end)
+                handoff()
         end)
 
         if not ok then
@@ -12142,6 +12700,56 @@ task.spawn(function()
                 failStop(tostring(err))
         end
 end)
+
+------------------------------------------------------------------ MOTION TIMELINE: plays the instant Execute lands
+
+prepareSfx()
+
+seq({
+        {
+                wait = 0.05,
+                fn = function()
+                        -- cover comes OFF as soon as the motion scene owns the screen
+                        black.Visible = false
+                end,
+        },
+        {
+                wait = 0.1,
+                fn = function()
+                        sfx("whoosh", 0.75)
+                        sweepLines()
+                end,
+        },
+        {
+                wait = 0.32,
+                fn = function()
+                        -- letters punch in one by one (ticks embedded)
+                        seq({
+                                { fn = function() punchLetter(1) end },
+                                { wait = 0.08, fn = function() punchLetter(2) end },
+                                { wait = 0.08, fn = function() punchLetter(3) end },
+                                { wait = 0.08, fn = function() punchLetter(4) end },
+                                { wait = 0.08, fn = function() punchLetter(5) end },
+                                { wait = 0.08, fn = function() punchLetter(6) end },
+                        })
+                end,
+        },
+        {
+                wait = 0.5,
+                fn = function()
+                        -- IMPACT: shockwave + spark burst + shake + line + subtitle
+                        local vp = viewport()
+                        local cx, cy = vp.X / 2, vp.Y / 2
+                        sfx("impact", 0.95)
+                        shockwave(cx, cy, DESIGN.gold)
+                        shockwave(cx, cy, DESIGN.crimson, math.max(200, vp.Y * 0.4))
+                        sparks(cx, cy, 12)
+                        shake(9, 0.32)
+                        tween(titleLine, { Size = UDim2.fromOffset(math.min(vp.X * 0.5, 360), 3) }, 0.4, "expoOut")
+                        tween(subtitle, { TextTransparency = 0.2 }, 0.35, "quadOut", { delay = 0.12 })
+                end,
+        },
+})
 
 -- stuck watchdog: if playback never started (still loading after 40s),
 -- report it clearly instead of sitting silent forever
@@ -12151,4 +12759,4 @@ task.delay(40, function()
         end
 end)
 
-print("[QEYADA INTRO] v9 running - QEYADA_INTRO_STOP() to cancel")
+print("[QEYADA INTRO] v10 motion engine running - QEYADA_INTRO_STOP() to cancel")
