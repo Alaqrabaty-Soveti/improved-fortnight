@@ -11853,7 +11853,7 @@ local EXPECT_SHINE = 14432
 
 ------------------------------------------------------------------ run
 
--- v13 payload model ("video the moment I press Execute" + the video
+-- v14 payload model ("video the moment I press Execute" + the video
 -- animates IN + the FRANK Hub title floats above everything):
 --   1. Same clean v9 pipeline as v12: NO motion-graphics scene, no
 --      letters/sparks/shockwave/shake, no embedded sfx, no outro card,
@@ -11889,6 +11889,10 @@ local EXPECT_SHINE = 14432
 --      of unfinished decode shows a brief hold, never black, never the
 --      game. Max 3 frames advanced per rendered frame (no jump-cuts).
 --   9. One single play; re-execution kills the previous instance.
+--  10. v14: the Roblox core UI icons (chat / backpack / playerlist ...)
+--      are HIDDEN during playback via SetCoreGuiEnabled and restored
+--      on finish/stop; the loader adds a version cache-buster so a
+--      stale cached payload can never run again.
 
 -- generation token: a stale run from an older execution must never delete
 -- the files or GUI of a newer run
@@ -11922,6 +11926,24 @@ local function cleanupFiles()
         end)
 end
 
+-- v14: hide the Roblox core UI icons (chat / backpack / playerlist /
+-- emotes / health) so the intro truly covers everything, and restore
+-- them when it ends
+local coreGuiHidden = false
+pcall(function()
+        game:GetService("StarterGui"):SetCoreGuiEnabled(Enum.CoreGuiType.All, false)
+        coreGuiHidden = true
+end)
+
+local function restoreCoreGui()
+        if coreGuiHidden then
+                coreGuiHidden = false
+                pcall(function()
+                        game:GetService("StarterGui"):SetCoreGuiEnabled(Enum.CoreGuiType.All, true)
+                end)
+        end
+end
+
 local function failStop(msg)
         if finished then
                 return
@@ -11932,6 +11954,7 @@ local function failStop(msg)
         end)
         pcall(function() gui:Destroy() end)
         cleanupFiles()
+        restoreCoreGui()
         makeErrorGui(msg)
 end
 
@@ -11965,6 +11988,7 @@ local function finish()
         end)
         task.wait(CONFIG.FADE_OUT)
         pcall(function() gui:Destroy() end)
+        restoreCoreGui()
         print("[QEYADA INTRO] finished")
         if typeof(genv.QEYADA_INTRO_DONE) == "Instance" and genv.QEYADA_INTRO_DONE:IsA("BindableEvent") then
                 genv.QEYADA_INTRO_DONE:Fire(true)
@@ -11974,6 +11998,7 @@ end
 genv.QEYADA_INTRO_STOP = function()
         finished = true
         pcall(function() gui:Destroy() end)
+        restoreCoreGui()
 end
 
 genv.QEYADA_INTRO_CLEAN = cleanupFiles
@@ -12217,6 +12242,17 @@ task.spawn(function()
                         TweenSvc:Create(titleImg, TweenInfo.new(0.7, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { ImageTransparency = 0.06 }):Play()
                 end)
 
+                -- belt & suspenders: some executor builds silently drop
+                -- tweens - force the title visible shortly after start
+                task.delay(0.85, function()
+                        if not finished and titleImg then
+                                titleImg.ImageTransparency = 0.06
+                        end
+                        if not finished and tScale then
+                                tScale.Scale = 1
+                        end
+                end)
+
                 -- the gleam keeps turning: swing + pulse loop
                 task.spawn(function()
                         task.wait(1.1)
@@ -12329,4 +12365,7 @@ task.delay(40, function()
         end
 end)
 
-print("[QEYADA INTRO] v13 running - FRANK Hub title on top, QEYADA_INTRO_STOP() to cancel")
+pcall(function()
+        print("[QEYADA INTRO] v14 top layer: " .. (gui.Parent and gui.Parent.Name or "?"))
+end)
+print("[QEYADA INTRO] v14 running - FRANK Hub title on top, QEYADA_INTRO_STOP() to cancel")
