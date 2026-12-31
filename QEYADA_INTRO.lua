@@ -4,7 +4,7 @@
      so later runs start from local storage with no download at all.
      Within the same session the compiled payload is reused instantly. ]]
 
-local VER = "v14"
+local VER = "v15"
 local PAYLOAD_URL = "https://raw.githubusercontent.com/Alaqrabaty-Soveti/improved-fortnight/main/QEYADA_PAYLOAD.lua"
 local CACHE = "qeyada_intro_payload.lua"
 local VERF = "qeyada_intro_ver.txt"
@@ -33,13 +33,16 @@ local ok, err = pcall(function()
                 run(_G.QEYADA_INTRO_SRC)
                 return
         end
-        -- cached on disk from a previous session (same version)?
+        -- cached on disk from a previous session? Only trusted when the
+        -- version matches AND the payload really contains this build's
+        -- marker, so a stale cached file can never survive an update
         local cached = false
         if typeof(isfile) == "function" and isfile(CACHE) and isfile(VERF) then
                 local okv, v = pcall(readfile, VERF)
                 if okv and tostring(v):gsub("%s+", "") == VER then
                         local oks, s = pcall(readfile, CACHE)
-                        if oks and type(s) == "string" and #s > 100000 then
+                        if oks and type(s) == "string" and #s > 100000
+                                and string.find(s, "QEYADA-PAYLOAD-BUILD-" .. VER, 1, true) then
                                 run(s)
                                 cached = true
                         end
