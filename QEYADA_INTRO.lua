@@ -4,7 +4,7 @@
      so later runs start from local storage with no download at all.
      Within the same session the compiled payload is reused instantly. ]]
 
-local VER = "v12"
+local VER = "v13"
 local PAYLOAD_URL = "https://raw.githubusercontent.com/Alaqrabaty-Soveti/improved-fortnight/main/QEYADA_PAYLOAD.lua"
 local CACHE = "qeyada_intro_payload.lua"
 local VERF = "qeyada_intro_ver.txt"
