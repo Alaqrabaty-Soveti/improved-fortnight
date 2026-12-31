@@ -1,3 +1,4 @@
+-- QEYADA-PAYLOAD-BUILD-v15
 --[[ QEYADA INTRO PLAYER v6 - SELF-CONTAINED, deadlock-free display
         Root cause of v5 failure (black screen + sound only): frame display
         was gated on IsLoaded of INVISIBLE labels; on the user's Delta hidden
@@ -11816,7 +11817,7 @@ gui.ResetOnSpawn = false
 gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling -- title layers stay inside this gui's own stack
 do
         local topParent = nil
-        -- v14: the intro must be VISIBLE and on top. Parent it DIRECTLY
+        -- v15: the intro must be VISIBLE and on top. Parent it DIRECTLY
         -- to CoreGui - the same layer the executor menu icon and Roblox's
         -- own icons live in - so the max DisplayOrder actually competes
         -- with them. The hidden gethui folder would place the intro
@@ -11860,7 +11861,7 @@ local EXPECT_SHINE = 14432
 
 ------------------------------------------------------------------ run
 
--- v14 payload model ("video the moment I press Execute" + the video
+-- v15 payload model ("video the moment I press Execute" + the video
 -- animates IN + the FRANK Hub title floats above everything):
 --   1. Same clean v9 pipeline as v12: NO motion-graphics scene, no
 --      letters/sparks/shockwave/shake, no embedded sfx, no outro card,
@@ -11896,10 +11897,14 @@ local EXPECT_SHINE = 14432
 --      of unfinished decode shows a brief hold, never black, never the
 --      game. Max 3 frames advanced per rendered frame (no jump-cuts).
 --   9. One single play; re-execution kills the previous instance.
---  10. v14 guarantee: nothing gets hidden anywhere - and the FRANK
---      Hub name can never go missing: if the embedded PNG letters fail
---      to register or decode, a styled text version (same top-left
---      slot, fire-red with gold stroke) replaces them automatically.
+--  10. v15 guarantee: nothing gets hidden anywhere - and the FRANK
+--      Hub name can never go missing. THREE independent safety nets
+--      (at reveal, at 0.85s, at 2.5s) each check the title and build
+--      a styled text version (same top-left slot, fire-red with gold
+--      stroke) the moment the PNG letters are not provably on screen.
+--      v14 hole closed: the text fallback used to be skipped entirely
+--      when PNG registration failed early - now it is created in EVERY
+--      non-image path.
 
 -- generation token: a stale run from an older execution must never delete
 -- the files or GUI of a newer run
@@ -12019,6 +12024,11 @@ local function buildTextFallback()
                 end
                 local tw = math.min(vp.X * 0.30, 420)
                 local th = math.floor(tw * TITLE_H / TITLE_W)
+                -- never allow a zero/absurd size: the name must be readable
+                if tw < 160 or th < 44 then
+                        tw = 320
+                        th = math.floor(320 * TITLE_H / TITLE_W)
+                end
                 local label = Instance.new("TextLabel")
                 label.Name = "FRANKHubText"
                 label.BackgroundTransparency = 1
@@ -12184,9 +12194,18 @@ task.spawn(function()
                 titleRoot = Instance.new("Frame")
                 titleRoot.Name = "FRANKHubTitle"
                 titleRoot.BackgroundTransparency = 1
+                titleRoot.Visible = true
                 titleRoot.Size = UDim2.fromScale(1, 1)
                 titleRoot.ZIndex = 30 -- above display(4), black(8), overlay(10)
                 titleRoot.Parent = gui
+
+                -- if the PNGs already failed to register, build the
+                -- guaranteed text version RIGHT NOW (v14 hole: it was
+                -- only built at reveal time, so an early failure left
+                -- the name missing entirely)
+                if titleMode ~= "image" then
+                        buildTextFallback()
+                end
 
                 if titleMode == "image" then
                         titleImg = Instance.new("ImageLabel")
@@ -12322,17 +12341,19 @@ task.spawn(function()
                                 TweenSvc:Create(tScale, TweenInfo.new(0.7, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Scale = 1 }):Play()
                         end
                 end)
+                local useImage = false
                 if titleMode == "image" and titleImg then
                         -- last chance for the PNG (max 0.4s, start never stalls)
                         local t0 = os.clock()
                         while not titleImg.IsLoaded and os.clock() - t0 < 0.4 and not finished do
                                 RunService.RenderStepped:Wait()
                         end
-                        if not titleImg.IsLoaded then
-                                buildTextFallback()
-                        end
+                        useImage = titleImg.IsLoaded
                 end
-                if titleMode == "image" and titleImg and titleImg.IsLoaded then
+                if not useImage then
+                        buildTextFallback()
+                end
+                if useImage and titleImg then
                         pcall(function()
                                 TweenSvc:Create(titleImg, TweenInfo.new(0.7, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { ImageTransparency = 0.06 }):Play()
                         end)
@@ -12360,15 +12381,43 @@ task.spawn(function()
                         end
                 end
 
-                -- belt & suspenders: some executor builds silently drop
-                -- tweens - force the title visible shortly after start
+                -- belt & suspenders #1 (0.85s): some executor builds
+                -- silently drop tweens - force whatever exists visible,
+                -- and build the text version if NOTHING exists yet
                 task.delay(0.85, function()
                         if finished then
                                 return
                         end
                         pcall(function()
-                                if titleImg then titleImg.ImageTransparency = 0.06 end
-                                if titleText then titleText.TextTransparency = 0.06 end
+                                if not titleText and not (titleImg and titleImg.IsLoaded) then
+                                        buildTextFallback()
+                                end
+                                if titleImg and titleImg.IsLoaded then
+                                        titleImg.ImageTransparency = 0.06
+                                end
+                                if titleText then
+                                        titleText.TextTransparency = 0.06
+                                end
+                                if tScale then tScale.Scale = 1 end
+                        end)
+                end)
+
+                -- safety net #2 (2.5s): no matter what went wrong above,
+                -- by now the name MUST be on screen in some form
+                task.delay(2.5, function()
+                        if finished then
+                                return
+                        end
+                        pcall(function()
+                                if not titleText and not (titleImg and titleImg.IsLoaded) then
+                                        buildTextFallback()
+                                end
+                                if titleText then
+                                        titleText.TextTransparency = 0.06
+                                end
+                                if titleImg and titleImg.IsLoaded then
+                                        titleImg.ImageTransparency = 0.06
+                                end
                                 if tScale then tScale.Scale = 1 end
                         end)
                 end)
@@ -12469,6 +12518,6 @@ task.delay(40, function()
 end)
 
 pcall(function()
-        print("[QEYADA INTRO] v14 top layer: " .. (gui.Parent and gui.Parent.Name or "?"))
+        print("[QEYADA INTRO] v15 top layer: " .. (gui.Parent and gui.Parent.Name or "?"))
 end)
-print("[QEYADA INTRO] v14 running - FRANK Hub title on top, QEYADA_INTRO_STOP() to cancel")
+print("[QEYADA INTRO] v15 running - FRANK Hub title guaranteed, QEYADA_INTRO_STOP() to cancel")
