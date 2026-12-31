@@ -11,6 +11,7 @@ local VERF = "qeyada_intro_ver.txt"
 
 local function run(src)
         _G.QEYADA_INTRO_SRC = src
+        _G.QEYADA_INTRO_VER = VER
         local f, err = loadstring(src)
         if not f then
                 print("[QEYADA] compile error: " .. tostring(err))
@@ -21,12 +22,14 @@ local function run(src)
 end
 
 local ok, err = pcall(function()
-        -- same session and already compiled: start instantly
-        if type(_G.QEYADA_INTRO_FN) == "function" then
+        -- same session AND same version and already compiled: start
+        -- instantly. A payload of an OLDER version still in memory from
+        -- a previous Execute must never run again.
+        if type(_G.QEYADA_INTRO_FN) == "function" and _G.QEYADA_INTRO_VER == VER then
                 _G.QEYADA_INTRO_FN()
                 return
         end
-        if type(_G.QEYADA_INTRO_SRC) == "string" and #_G.QEYADA_INTRO_SRC > 100000 then
+        if _G.QEYADA_INTRO_VER == VER and type(_G.QEYADA_INTRO_SRC) == "string" and #_G.QEYADA_INTRO_SRC > 100000 then
                 run(_G.QEYADA_INTRO_SRC)
                 return
         end
