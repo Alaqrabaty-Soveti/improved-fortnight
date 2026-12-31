@@ -1,4 +1,4 @@
--- QEYADA-PAYLOAD-BUILD-v16
+-- QEYADA-PAYLOAD-BUILD-v17
 --[[ QEYADA INTRO PLAYER v6 - SELF-CONTAINED, deadlock-free display
         Root cause of v5 failure (black screen + sound only): frame display
         was gated on IsLoaded of INVISIBLE labels; on the user's Delta hidden
@@ -11861,7 +11861,7 @@ local EXPECT_SHINE = 14432
 
 ------------------------------------------------------------------ run
 
--- v16 payload model ("video the moment I press Execute" + the video
+-- v17 payload model ("video the moment I press Execute" + the video
 -- animates IN + the FRANK Hub title floats above everything):
 --   1. Same clean v9 pipeline as v12: NO motion-graphics scene, no
 --      letters/sparks/shockwave/shake, no embedded sfx, no outro card,
@@ -11905,14 +11905,13 @@ local EXPECT_SHINE = 14432
 --      v14 hole closed: the text fallback used to be skipped entirely
 --      when PNG registration failed early - now it is created in EVERY
 --      non-image path.
---  11. v16 INSTANT NAME + GLEAM: the title is built in the very first
---      frames - ON TOP of the opening black screen - so the name is on
---      screen from the moment Execute is pressed and the opening black
---      screen is never bare. A bright gold gleam band keeps sweeping
---      across the letters (text version), and if the PNG letters win
---      they cross-fade over the instant text; if their shine overlay
---      PNG fails to decode, the same gleam sweep runs on the PNG
---      letters instead - the name always gleams.
+--  11. v17 TIMING + GLEAM: the name appears TOGETHER WITH the intro -
+--      never before it (nothing on the opening black screen). A bright
+--      gold gleam band starts sweeping across the letters exactly when
+--      the intro appears - on the text version, and as a fallback on
+--      the PNG letters if their shine overlay fails to decode. The
+--      title objects are still built early as insurance, but they stay
+--      fully invisible until the reveal moment.
 
 -- generation token: a stale run from an older execution must never delete
 -- the files or GUI of a newer run
@@ -12083,7 +12082,8 @@ end
 -- letters, but it works on ANY version of the title: the text
 -- version (forImage = false) and as a tint sweep on the PNG
 -- letters themselves (forImage = true, when their shine overlay
--- fails to decode). The gleam starts immediately and never stops.
+-- fails to decode). The gleam starts exactly when the intro appears
+-- and never stops.
 local function startGleamSweep(target, forImage)
         if typeof(target) ~= "Instance" then
                 return
@@ -12138,35 +12138,6 @@ local function startGleamSweep(target, forImage)
         end)
 end
 
-------------------------------------------------------------------
--- v16 INSTANT NAME: the FRANK Hub title is built RIGHT NOW - in the
--- very first frames, on top of the opening black screen - so the
--- name is on screen from the moment Execute is pressed and the
--- opening black screen is never bare. The gleam starts immediately.
--- If the PNG letters register successfully, they cross-fade over
--- this text at reveal time (titleMode is restored to "image").
-pcall(function()
-        titleRoot = Instance.new("Frame")
-        titleRoot.Name = "FRANKHubTitle"
-        titleRoot.BackgroundTransparency = 1
-        titleRoot.Visible = true
-        titleRoot.Size = UDim2.fromScale(1, 1)
-        titleRoot.ZIndex = 30 -- above display(4), black(8), overlay(10)
-        titleRoot.Parent = gui
-
-        tScale = Instance.new("UIScale")
-        tScale.Scale = 1
-        tScale.Parent = titleRoot
-
-        local fresh = buildTextFallback()
-        if titleText then
-                titleText.TextTransparency = 0.06 -- the name shows NOW
-        end
-        if fresh then
-                startGleamSweep(titleText, false)
-        end
-end)
-
 task.spawn(function()
         local ok, err = pcall(function()
                 local names = table.create(CONFIG.SHEETS)
@@ -12209,7 +12180,7 @@ task.spawn(function()
                         if finished then
                                 return
                         end
-                        if not allCached or s % 3 == 0 then
+                        if not allCached then
                                 task.wait()
                         end
                 end
@@ -12256,7 +12227,7 @@ task.spawn(function()
                         or typeof(shineId) ~= "string" or shineId == "" then
                         titleMode = "text"
                 else
-                        titleMode = "image" -- v16: PNGs won - real letters cross-fade over the instant text
+                        titleMode = "image" -- v17: PNGs won - the real letters reveal with the intro
                 end
 
                 -- PHASE 2: instances. One display on top; warm labels below
@@ -12290,27 +12261,23 @@ task.spawn(function()
                         warm[s].Image = sheetIds[s]
                 end
 
-                -- FRANK Hub title: already created at t=0 (v16 INSTANT
-                -- NAME); here we only repair it if that early build
-                -- somehow failed (root/guard double-check)
-                if typeof(titleRoot) ~= "Instance" or titleRoot.Parent == nil then
-                        titleRoot = Instance.new("Frame")
-                        titleRoot.Name = "FRANKHubTitle"
-                        titleRoot.BackgroundTransparency = 1
-                        titleRoot.Visible = true
-                        titleRoot.Size = UDim2.fromScale(1, 1)
-                        titleRoot.ZIndex = 30 -- above display(4), black(8), overlay(10)
-                        titleRoot.Parent = gui
-                        tScale = Instance.new("UIScale")
-                        tScale.Scale = 1
-                        tScale.Parent = titleRoot
-                end
+                -- FRANK Hub title: container above the display and above
+                -- the end-fade overlay; base letters + moving gleam.
+                -- v17: built HERE, fully hidden until reveal - the name
+                -- appears TOGETHER WITH the intro, never before it.
+                titleRoot = Instance.new("Frame")
+                titleRoot.Name = "FRANKHubTitle"
+                titleRoot.BackgroundTransparency = 1
+                titleRoot.Visible = true
+                titleRoot.Size = UDim2.fromScale(1, 1)
+                titleRoot.ZIndex = 30 -- above display(4), black(8), overlay(10)
+                titleRoot.Parent = gui
+
+                -- if the PNGs already failed to register, build the
+                -- guaranteed text version now (stays at transparency 1
+                -- until the reveal moment)
                 if titleMode ~= "image" then
-                        local fresh = buildTextFallback()
-                        if fresh and titleText then
-                                titleText.TextTransparency = 0.06
-                                startGleamSweep(titleText, false)
-                        end
+                        buildTextFallback()
                 end
 
                 if titleMode == "image" then
@@ -12336,6 +12303,10 @@ task.spawn(function()
                         shineImg.ZIndex = 2
                         shineImg.Parent = titleRoot
                 end
+
+                tScale = Instance.new("UIScale")
+                tScale.Scale = 1
+                tScale.Parent = titleRoot
 
                 local function fitFrame()
                         local vp = gui.AbsoluteSize
@@ -12434,8 +12405,14 @@ task.spawn(function()
                         pcall(function() black.Visible = false end)
                 end)
 
-                -- v16: the title is already on screen (instant name) -
-                -- no re-entrance animation here, it stays calm and steady.
+                -- the FRANK Hub title enters calmly WITH the first frame
+                -- (v17: together with the intro - never before it)
+                pcall(function()
+                        if tScale then
+                                tScale.Scale = 0.92
+                                TweenSvc:Create(tScale, TweenInfo.new(0.7, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Scale = 1 }):Play()
+                        end
+                end)
                 local useImage = false
                 if titleMode == "image" and titleImg then
                         -- last chance for the PNG (max 0.4s, start never stalls)
@@ -12446,13 +12423,7 @@ task.spawn(function()
                         useImage = titleImg.IsLoaded
                 end
                 if not useImage then
-                        -- the text version is already on screen since t=0
-                        -- (v16 instant name); just make sure it is provably
-                        -- visible
                         buildTextFallback()
-                        if titleText then
-                                titleText.TextTransparency = 0.06
-                        end
                 end
                 if useImage and titleImg then
                         pcall(function()
@@ -12483,8 +12454,8 @@ task.spawn(function()
                                         startGleamSweep(titleImg, true)
                                 end
                         end)
-                        -- v16 cross-fade: once the real letters are fully
-                        -- up, remove the temporary instant text beneath them
+                        -- v17: make sure no leftover text title can ever
+                        -- survive under the real PNG letters
                         task.delay(0.75, function()
                                 pcall(function()
                                         if titleText then
@@ -12495,7 +12466,12 @@ task.spawn(function()
                         end)
                 else
                         if titleText then
-                                titleText.TextTransparency = 0.06
+                                pcall(function()
+                                        TweenSvc:Create(titleText, TweenInfo.new(0.7, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { TextTransparency = 0.06 }):Play()
+                                end)
+                                -- v17: the gleam starts exactly when the
+                                -- intro appears
+                                startGleamSweep(titleText, false)
                         end
                 end
 
@@ -12636,6 +12612,6 @@ task.delay(40, function()
 end)
 
 pcall(function()
-        print("[QEYADA INTRO] v16 top layer: " .. (gui.Parent and gui.Parent.Name or "?"))
+        print("[QEYADA INTRO] v17 top layer: " .. (gui.Parent and gui.Parent.Name or "?"))
 end)
-print("[QEYADA INTRO] v16 running - instant FRANK Hub name + gleam, QEYADA_INTRO_STOP() to cancel")
+print("[QEYADA INTRO] v17 running - name + gleam appear with the intro, QEYADA_INTRO_STOP() to cancel")
