@@ -11813,13 +11813,20 @@ gui.Name = "QEYADA_INTRO_GUI"
 gui.IgnoreGuiInset = true
 gui.DisplayOrder = 2147483647 -- max: intro floats above every icon (Roblox UI + executor menus)
 gui.ResetOnSpawn = false
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling -- title layers stay inside this gui's own stack
 do
         local topParent = nil
-        if typeof(gethui) == "function" then
-                pcall(function() topParent = gethui() end)
-        end
+        -- v14: the intro must be VISIBLE and on top. Parent it DIRECTLY
+        -- to CoreGui - the same layer the executor menu icon and Roblox's
+        -- own icons live in - so the max DisplayOrder actually competes
+        -- with them. The hidden gethui folder would place the intro
+        -- UNDER their icons (folder contents render below later CoreGui
+        -- children no matter the folder's DisplayOrder).
+        pcall(function() topParent = game:GetService("CoreGui") end)
         if typeof(topParent) ~= "Instance" then
-                pcall(function() topParent = game:GetService("CoreGui") end)
+                if typeof(gethui) == "function" then
+                        pcall(function() topParent = gethui() end)
+                end
         end
         if typeof(topParent) ~= "Instance" then
                 topParent = playerGui
@@ -11873,10 +11880,10 @@ local EXPECT_SHINE = 14432
 --          and the shine keeps turning
 --      The title sits TOP-LEFT of the screen, appears calmly with the
 --      first frame (fade + 0.92x->1.0x) and stays until the end.
---   4. ABOVE EVERYTHING: the ScreenGui now parents to the executor's
---      hidden UI (gethui) or CoreGui - not PlayerGui - and uses the
---      maximum DisplayOrder, so the intro covers Roblox icons and the
---      executor menu icon too.
+--   4. ABOVE EVERYTHING: the ScreenGui parents DIRECTLY to CoreGui
+--      (the same layer the executor icon and Roblox's own icons live
+--      in - NOT the hidden gethui folder) with the maximum DisplayOrder
+--      and Sibling layering, so the intro floats above every icon.
 --   5. END: when the video finishes it fades to black (FADE_OUT) with
 --      a slow 1.06x zoom; the title fades away with it. Nothing else.
 --   6. Fast path: files from an earlier successful run are reused, so
@@ -11889,10 +11896,10 @@ local EXPECT_SHINE = 14432
 --      of unfinished decode shows a brief hold, never black, never the
 --      game. Max 3 frames advanced per rendered frame (no jump-cuts).
 --   9. One single play; re-execution kills the previous instance.
---  10. v14: the Roblox core UI icons (chat / backpack / playerlist ...)
---      are HIDDEN during playback via SetCoreGuiEnabled and restored
---      on finish/stop; the loader adds a version cache-buster so a
---      stale cached payload can never run again.
+--  10. v14 guarantee: nothing gets hidden anywhere - and the FRANK
+--      Hub name can never go missing: if the embedded PNG letters fail
+--      to register or decode, a styled text version (same top-left
+--      slot, fire-red with gold stroke) replaces them automatically.
 
 -- generation token: a stale run from an older execution must never delete
 -- the files or GUI of a newer run
@@ -11912,6 +11919,8 @@ local titleRoot = nil    -- FRANK Hub title container (top-left, above all)
 local titleImg = nil     -- base letters (red gradient + glow)
 local shineImg = nil     -- animated gleam overlay
 local tScale = nil       -- UIScale for the calm title entrance
+local titleText = nil    -- guaranteed text version of the name
+local titleMode = "image" -- "image" (PNG letters) or "text" (fallback)
 
 local function cleanupFiles()
         pcall(function()
@@ -11926,24 +11935,6 @@ local function cleanupFiles()
         end)
 end
 
--- v14: hide the Roblox core UI icons (chat / backpack / playerlist /
--- emotes / health) so the intro truly covers everything, and restore
--- them when it ends
-local coreGuiHidden = false
-pcall(function()
-        game:GetService("StarterGui"):SetCoreGuiEnabled(Enum.CoreGuiType.All, false)
-        coreGuiHidden = true
-end)
-
-local function restoreCoreGui()
-        if coreGuiHidden then
-                coreGuiHidden = false
-                pcall(function()
-                        game:GetService("StarterGui"):SetCoreGuiEnabled(Enum.CoreGuiType.All, true)
-                end)
-        end
-end
-
 local function failStop(msg)
         if finished then
                 return
@@ -11954,7 +11945,6 @@ local function failStop(msg)
         end)
         pcall(function() gui:Destroy() end)
         cleanupFiles()
-        restoreCoreGui()
         makeErrorGui(msg)
 end
 
@@ -11986,9 +11976,13 @@ local function finish()
                         TweenSvc:Create(shineImg, TweenInfo.new(CONFIG.FADE_OUT * 0.6), { ImageTransparency = 1 }):Play()
                 end
         end)
+        pcall(function()
+                if titleText then
+                        TweenSvc:Create(titleText, TweenInfo.new(CONFIG.FADE_OUT), { TextTransparency = 1 }):Play()
+                end
+        end)
         task.wait(CONFIG.FADE_OUT)
         pcall(function() gui:Destroy() end)
-        restoreCoreGui()
         print("[QEYADA INTRO] finished")
         if typeof(genv.QEYADA_INTRO_DONE) == "Instance" and genv.QEYADA_INTRO_DONE:IsA("BindableEvent") then
                 genv.QEYADA_INTRO_DONE:Fire(true)
@@ -11998,10 +11992,71 @@ end
 genv.QEYADA_INTRO_STOP = function()
         finished = true
         pcall(function() gui:Destroy() end)
-        restoreCoreGui()
 end
 
 genv.QEYADA_INTRO_CLEAN = cleanupFiles
+
+-- guaranteed name: if the title PNGs cannot be shown for ANY reason
+-- (registration failure, decode failure, executor quirk) a styled text
+-- version takes their place in the very same top-left slot - the name
+-- can never go missing
+local function buildTextFallback()
+        if titleText or typeof(titleRoot) ~= "Instance" then
+                return
+        end
+        titleMode = "text"
+        pcall(function()
+                if titleImg then titleImg:Destroy() end
+                if shineImg then shineImg:Destroy() end
+        end)
+        titleImg = nil
+        shineImg = nil
+        local ok, err = pcall(function()
+                local vp = gui.AbsoluteSize
+                if vp.X <= 1 or vp.Y <= 1 then
+                        local cam = workspace.CurrentCamera
+                        if cam then vp = cam.ViewportSize end
+                end
+                local tw = math.min(vp.X * 0.30, 420)
+                local th = math.floor(tw * TITLE_H / TITLE_W)
+                local label = Instance.new("TextLabel")
+                label.Name = "FRANKHubText"
+                label.BackgroundTransparency = 1
+                label.AnchorPoint = Vector2.new(0, 0)
+                label.Position = UDim2.fromOffset(16, 12)
+                label.Size = UDim2.fromOffset(tw, th)
+                label.TextXAlignment = Enum.TextXAlignment.Left
+                label.TextYAlignment = Enum.TextYAlignment.Center
+                label.Text = "FRANK Hub"
+                label.TextScaled = true
+                label.TextColor3 = Color3.fromRGB(224, 24, 36)
+                label.TextStrokeColor3 = Color3.fromRGB(232, 178, 58)
+                label.TextStrokeTransparency = 0.12
+                label.TextTransparency = 1
+                label.ZIndex = 1
+                label.Parent = titleRoot
+                titleText = label
+                local faceOk = pcall(function()
+                        label.FontFace = Font.new("rbxasset://fonts/families/Cinzel.json", Enum.FontWeight.Black)
+                end)
+                if not faceOk then
+                        pcall(function() label.Font = Enum.Font.GothamBlack end)
+                end
+                pcall(function()
+                        local grad = Instance.new("UIGradient")
+                        grad.Color = ColorSequence.new({
+                                ColorSequenceKeypoint.new(0.00, Color3.fromRGB(255, 96, 96)),
+                                ColorSequenceKeypoint.new(0.45, Color3.fromRGB(214, 22, 36)),
+                                ColorSequenceKeypoint.new(1.00, Color3.fromRGB(118, 8, 18)),
+                        })
+                        grad.Rotation = 90
+                        grad.Parent = label
+                end)
+        end)
+        if not ok then
+                warn("[QEYADA INTRO] text title fallback failed: " .. tostring(err))
+        end
+end
 
 task.spawn(function()
         local ok, err = pcall(function()
@@ -12084,8 +12139,14 @@ task.spawn(function()
                         end
                         return id
                 end
-                local titleId = regTitle("qeyada_title.png", TITLE_B64, EXPECT_TITLE)
-                local shineId = regTitle("qeyada_shine.png", SHINE_B64, EXPECT_SHINE)
+                -- never abort the intro over the title: any failure here
+                -- switches to the guaranteed text version of the name
+                local okT, titleId = pcall(regTitle, "qeyada_title.png", TITLE_B64, EXPECT_TITLE)
+                local okS, shineId = pcall(regTitle, "qeyada_shine.png", SHINE_B64, EXPECT_SHINE)
+                if not okT or not okS or typeof(titleId) ~= "string" or titleId == ""
+                        or typeof(shineId) ~= "string" or shineId == "" then
+                        titleMode = "text"
+                end
 
                 -- PHASE 2: instances. One display on top; warm labels below
                 -- are covered by it and used to force texture decoding; a
@@ -12124,30 +12185,32 @@ task.spawn(function()
                 titleRoot.Name = "FRANKHubTitle"
                 titleRoot.BackgroundTransparency = 1
                 titleRoot.Size = UDim2.fromScale(1, 1)
-                titleRoot.ZIndex = 11
+                titleRoot.ZIndex = 30 -- above display(4), black(8), overlay(10)
                 titleRoot.Parent = gui
 
-                titleImg = Instance.new("ImageLabel")
-                titleImg.Name = "FRANKHubBase"
-                titleImg.BackgroundTransparency = 1
-                titleImg.AnchorPoint = Vector2.new(0, 0)
-                titleImg.Position = UDim2.fromOffset(16, 12)
-                titleImg.Size = UDim2.fromOffset(320, math.floor(320 * TITLE_H / TITLE_W))
-                titleImg.Image = titleId
-                titleImg.ImageTransparency = 1
-                titleImg.ZIndex = 1
-                titleImg.Parent = titleRoot
+                if titleMode == "image" then
+                        titleImg = Instance.new("ImageLabel")
+                        titleImg.Name = "FRANKHubBase"
+                        titleImg.BackgroundTransparency = 1
+                        titleImg.AnchorPoint = Vector2.new(0, 0)
+                        titleImg.Position = UDim2.fromOffset(16, 12)
+                        titleImg.Size = UDim2.fromOffset(320, math.floor(320 * TITLE_H / TITLE_W))
+                        titleImg.Image = titleId
+                        titleImg.ImageTransparency = 1
+                        titleImg.ZIndex = 1
+                        titleImg.Parent = titleRoot
 
-                shineImg = Instance.new("ImageLabel")
-                shineImg.Name = "FRANKHubShine"
-                shineImg.BackgroundTransparency = 1
-                shineImg.AnchorPoint = Vector2.new(0, 0)
-                shineImg.Position = titleImg.Position
-                shineImg.Size = titleImg.Size
-                shineImg.Image = shineId
-                shineImg.ImageTransparency = 1
-                shineImg.ZIndex = 2
-                shineImg.Parent = titleRoot
+                        shineImg = Instance.new("ImageLabel")
+                        shineImg.Name = "FRANKHubShine"
+                        shineImg.BackgroundTransparency = 1
+                        shineImg.AnchorPoint = Vector2.new(0, 0)
+                        shineImg.Position = titleImg.Position
+                        shineImg.Size = titleImg.Size
+                        shineImg.Image = shineId
+                        shineImg.ImageTransparency = 1
+                        shineImg.ZIndex = 2
+                        shineImg.Parent = titleRoot
+                end
 
                 tScale = Instance.new("UIScale")
                 tScale.Scale = 1
@@ -12171,8 +12234,15 @@ task.spawn(function()
                         -- title: ~30% of screen width, capped, top-left
                         local tw = math.min(vp.X * 0.30, 420)
                         local th = math.floor(tw * TITLE_H / TITLE_W)
-                        titleImg.Size = UDim2.fromOffset(tw, th)
-                        shineImg.Size = UDim2.fromOffset(tw, th)
+                        if titleImg then
+                                titleImg.Size = UDim2.fromOffset(tw, th)
+                        end
+                        if shineImg then
+                                shineImg.Size = UDim2.fromOffset(tw, th)
+                        end
+                        if titleText then
+                                titleText.Size = UDim2.fromOffset(tw, th)
+                        end
                 end
                 fitFrame()
                 gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(fitFrame)
@@ -12201,6 +12271,18 @@ task.spawn(function()
                 end
                 warm[1].Visible = false
                 backdrop.Visible = true
+
+                -- warm the FRANK Hub title image as well: it is already
+                -- rendered (at transparency 1, so nothing shows) - one
+                -- frame plus a short IsLoaded wait, the start never stalls
+                if titleMode == "image" and titleImg then
+                        RunService.RenderStepped:Wait()
+                        local ttw = os.clock()
+                        while titleImg and not titleImg.IsLoaded
+                                and os.clock() - ttw < 0.5 and not finished do
+                                RunService.RenderStepped:Wait()
+                        end
+                end
 
                 -- PHASE 4: first frame truly on screen BEFORE any audio
                 if finished then
@@ -12231,43 +12313,64 @@ task.spawn(function()
                         pcall(function() black.Visible = false end)
                 end)
 
-                -- the FRANK Hub title enters calmly with the first frame
+                -- the FRANK Hub title enters calmly with the first frame.
+                -- If the embedded PNG failed to decode, the guaranteed
+                -- text version takes over - the name ALWAYS shows.
                 pcall(function()
                         if tScale then
                                 tScale.Scale = 0.92
                                 TweenSvc:Create(tScale, TweenInfo.new(0.7, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Scale = 1 }):Play()
                         end
                 end)
-                pcall(function()
-                        TweenSvc:Create(titleImg, TweenInfo.new(0.7, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { ImageTransparency = 0.06 }):Play()
-                end)
+                if titleMode == "image" and titleImg then
+                        -- last chance for the PNG (max 0.4s, start never stalls)
+                        local t0 = os.clock()
+                        while not titleImg.IsLoaded and os.clock() - t0 < 0.4 and not finished do
+                                RunService.RenderStepped:Wait()
+                        end
+                        if not titleImg.IsLoaded then
+                                buildTextFallback()
+                        end
+                end
+                if titleMode == "image" and titleImg and titleImg.IsLoaded then
+                        pcall(function()
+                                TweenSvc:Create(titleImg, TweenInfo.new(0.7, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { ImageTransparency = 0.06 }):Play()
+                        end)
+                        -- the gleam keeps turning: swing + pulse loop
+                        task.spawn(function()
+                                task.wait(1.1)
+                                while not finished do
+                                        pcall(function()
+                                                TweenSvc:Create(shineImg, TweenInfo.new(0.55, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { ImageTransparency = 0.10, Rotation = -5 }):Play()
+                                        end)
+                                        task.wait(0.72)
+                                        pcall(function()
+                                                TweenSvc:Create(shineImg, TweenInfo.new(0.75, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), { ImageTransparency = 1, Rotation = 5 }):Play()
+                                        end)
+                                        task.wait(0.9)
+                                        pcall(function() shineImg.Rotation = -5 end)
+                                        task.wait(0.8)
+                                end
+                        end)
+                else
+                        if titleText then
+                                pcall(function()
+                                        TweenSvc:Create(titleText, TweenInfo.new(0.7, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { TextTransparency = 0.06 }):Play()
+                                end)
+                        end
+                end
 
                 -- belt & suspenders: some executor builds silently drop
                 -- tweens - force the title visible shortly after start
                 task.delay(0.85, function()
-                        if not finished and titleImg then
-                                titleImg.ImageTransparency = 0.06
+                        if finished then
+                                return
                         end
-                        if not finished and tScale then
-                                tScale.Scale = 1
-                        end
-                end)
-
-                -- the gleam keeps turning: swing + pulse loop
-                task.spawn(function()
-                        task.wait(1.1)
-                        while not finished do
-                                pcall(function()
-                                        TweenSvc:Create(shineImg, TweenInfo.new(0.55, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { ImageTransparency = 0.10, Rotation = -5 }):Play()
-                                end)
-                                task.wait(0.72)
-                                pcall(function()
-                                        TweenSvc:Create(shineImg, TweenInfo.new(0.75, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), { ImageTransparency = 1, Rotation = 5 }):Play()
-                                end)
-                                task.wait(0.9)
-                                pcall(function() shineImg.Rotation = -5 end)
-                                task.wait(0.8)
-                        end
+                        pcall(function()
+                                if titleImg then titleImg.ImageTransparency = 0.06 end
+                                if titleText then titleText.TextTransparency = 0.06 end
+                                if tScale then tScale.Scale = 1 end
+                        end)
                 end)
 
                 sound.TimePosition = 0
