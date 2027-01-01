@@ -1,4 +1,4 @@
--- QEYADA-PAYLOAD-BUILD-v18
+-- QEYADA-PAYLOAD-BUILD-v19
 --[[ QEYADA INTRO PLAYER v6 - SELF-CONTAINED, deadlock-free display
         Root cause of v5 failure (black screen + sound only): frame display
         was gated on IsLoaded of INVISIBLE labels; on the user's Delta hidden
@@ -11840,7 +11840,7 @@ black.Size = UDim2.fromScale(1, 1)
 black.BackgroundColor3 = Color3.new(0, 0, 0)
 black.BorderSizePixel = 0
 black.ZIndex = 1
-black.Visible = false -- v18: the black screen is gone for good - nothing ever covers the game
+black.Visible = false -- v19: the black screen is gone for good - nothing ever covers the game
 black.Parent = gui
 
 local overlay = Instance.new("Frame")
@@ -11862,8 +11862,8 @@ local EXPECT_SHINE = 14432
 
 ------------------------------------------------------------------ run
 
--- v18 payload model ("the video appears NATURALLY" + the FRANK Hub
--- title floats above everything):
+-- v19 payload model ("the video appears NATURALLY" + the FRANK Hub
+-- title floats above everything + SOUND ISOLATOR):
 --   1. Same clean v9 pipeline as v12: NO motion-graphics scene, no
 --      letters/sparks/shockwave/shake, no embedded sfx, no outro card,
 --      no closing bars. The video appears itself.
@@ -11917,6 +11917,11 @@ local EXPECT_SHINE = 14432
 --      title objects are built before the reveal as insurance, but
 --      they stay imperceptible (0.99 transparency) until the moment
 --      the video itself appears.
+--  12. v19 SOUND ISOLATOR: the loader mutes EVERY Sound in the game
+--      the instant the intro runs (original volumes are saved), any
+--      Sound added during the intro is muted too, and the game gets
+--      its sound back exactly as it was the moment the intro ends -
+--      so the intro audio is always the only thing you hear.
 
 -- generation token: a stale run from an older execution must never delete
 -- the files or GUI of a newer run
@@ -11931,6 +11936,26 @@ end
 
 local finished = false
 local sound = nil
+
+-- v19: the loader silenced every game sound before this payload ran.
+-- Give the game its sound back the moment the intro ends. The call is
+-- guarded by the run token: when a NEWER execution is running, IT owns
+-- the mute now and this older run must not unmute anything.
+local function restoreGameSound()
+        if genv.QEYADA_INTRO_RUN ~= RUN_TOKEN then
+                return
+        end
+        local f = nil
+        if type(_G) == "table" and typeof(_G.QEYADA_UNMUTE_GAME) == "function" then
+                f = _G.QEYADA_UNMUTE_GAME
+        elseif typeof(genv.QEYADA_UNMUTE_GAME) == "function" then
+                f = genv.QEYADA_UNMUTE_GAME
+        end
+        if f then
+                pcall(f)
+        end
+end
+
 local apScale = nil -- UIScale on the display (kept at 1 - no zoom, no punch)
 local display = nil -- the video surface (file-level so finish() can dissolve it)
 local backdrop = nil -- hold sheet under the display (same)
@@ -11962,6 +11987,8 @@ local function failStop(msg)
         pcall(function()
                 if sound then sound:Stop() end
         end)
+        -- v19: the intro failed - the game gets its sound back
+        restoreGameSound()
         pcall(function() gui:Destroy() end)
         cleanupFiles()
         makeErrorGui(msg)
@@ -11975,6 +12002,8 @@ local function finish()
         pcall(function()
                 if sound then sound:Stop() end
         end)
+        -- v19: the intro is over - the game gets its sound back
+        restoreGameSound()
         -- v18: no black ending - the video itself dissolves away and
         -- the game appears naturally again
         pcall(function()
@@ -12614,6 +12643,6 @@ task.delay(40, function()
 end)
 
 pcall(function()
-        print("[QEYADA INTRO] v18 top layer: " .. (gui.Parent and gui.Parent.Name or "?"))
+        print("[QEYADA INTRO] v19 top layer: " .. (gui.Parent and gui.Parent.Name or "?"))
 end)
-print("[QEYADA INTRO] v18 running - no black screen, video + name appear together, QEYADA_INTRO_STOP() to cancel")
+print("[QEYADA INTRO] v19 running - sound isolator on, video + name appear together, QEYADA_INTRO_STOP() to cancel")
