@@ -1,4 +1,4 @@
--- QEYADA-PAYLOAD-BUILD-v17
+-- QEYADA-PAYLOAD-BUILD-v18
 --[[ QEYADA INTRO PLAYER v6 - SELF-CONTAINED, deadlock-free display
         Root cause of v5 failure (black screen + sound only): frame display
         was gated on IsLoaded of INVISIBLE labels; on the user's Delta hidden
@@ -11840,6 +11840,7 @@ black.Size = UDim2.fromScale(1, 1)
 black.BackgroundColor3 = Color3.new(0, 0, 0)
 black.BorderSizePixel = 0
 black.ZIndex = 1
+black.Visible = false -- v18: the black screen is gone for good - nothing ever covers the game
 black.Parent = gui
 
 local overlay = Instance.new("Frame")
@@ -11861,14 +11862,16 @@ local EXPECT_SHINE = 14432
 
 ------------------------------------------------------------------ run
 
--- v17 payload model ("video the moment I press Execute" + the video
--- animates IN + the FRANK Hub title floats above everything):
+-- v18 payload model ("the video appears NATURALLY" + the FRANK Hub
+-- title floats above everything):
 --   1. Same clean v9 pipeline as v12: NO motion-graphics scene, no
 --      letters/sparks/shockwave/shake, no embedded sfx, no outro card,
 --      no closing bars. The video appears itself.
---   2. APPEAR: when playback starts the black cover fades away (0.4s)
---      while the first frame settles from a subtle 1.06x punch-in
---      (0.45s). First frame is still drawn BEFORE audio (v8-proven).
+--   2. APPEAR (v18): there is NO black screen and NO cover anywhere -
+--      the game stays exactly as it is while the payload prepares.
+--      The moment the first frame is ready, the video appears on
+--      screen naturally and audio starts right after (v8-proven:
+--      first frames are drawn BEFORE sound:Play()).
 --   3. FRANK HUB TITLE: "FRANK Hub" rendered offline in the cinematic
 --      Cinzel font (weight 900) as two transparent PNGs embedded base64
 --      (never downloaded at runtime):
@@ -11885,8 +11888,9 @@ local EXPECT_SHINE = 14432
 --      (the same layer the executor icon and Roblox's own icons live
 --      in - NOT the hidden gethui folder) with the maximum DisplayOrder
 --      and Sibling layering, so the intro floats above every icon.
---   5. END: when the video finishes it fades to black (FADE_OUT) with
---      a slow 1.06x zoom; the title fades away with it. Nothing else.
+--   5. END: when the video finishes the video itself dissolves away
+--      (FADE_OUT) and the game appears again; the title fades with
+--      it. No black ending. Nothing else.
 --   6. Fast path: files from an earlier successful run are reused, so
 --      registration takes a fraction of a second.
 --   7. Only sheets 1-2 are warmed before playback (a fraction of a
@@ -11905,13 +11909,14 @@ local EXPECT_SHINE = 14432
 --      v14 hole closed: the text fallback used to be skipped entirely
 --      when PNG registration failed early - now it is created in EVERY
 --      non-image path.
---  11. v17 TIMING + GLEAM: the name appears TOGETHER WITH the intro -
---      never before it (nothing on the opening black screen). A bright
+--  11. v18 TIMING + GLEAM: the name appears TOGETHER WITH the intro -
+--      in the very same frame the first video frame appears. A bright
 --      gold gleam band starts sweeping across the letters exactly when
 --      the intro appears - on the text version, and as a fallback on
 --      the PNG letters if their shine overlay fails to decode. The
---      title objects are still built early as insurance, but they stay
---      fully invisible until the reveal moment.
+--      title objects are built before the reveal as insurance, but
+--      they stay imperceptible (0.99 transparency) until the moment
+--      the video itself appears.
 
 -- generation token: a stale run from an older execution must never delete
 -- the files or GUI of a newer run
@@ -11926,7 +11931,9 @@ end
 
 local finished = false
 local sound = nil
-local apScale = nil -- UIScale on the display: appear/disappear zoom
+local apScale = nil -- UIScale on the display (kept at 1 - no zoom, no punch)
+local display = nil -- the video surface (file-level so finish() can dissolve it)
+local backdrop = nil -- hold sheet under the display (same)
 local titleRoot = nil    -- FRANK Hub title container (top-left, above all)
 local titleImg = nil     -- base letters (red gradient + glow)
 local shineImg = nil     -- animated gleam overlay
@@ -11968,13 +11975,17 @@ local function finish()
         pcall(function()
                 if sound then sound:Stop() end
         end)
+        -- v18: no black ending - the video itself dissolves away and
+        -- the game appears naturally again
         pcall(function()
-                if apScale then
-                        TweenSvc:Create(apScale, TweenInfo.new(CONFIG.FADE_OUT, Enum.EasingStyle.Sine, Enum.EasingDirection.In), { Scale = 1.06 }):Play()
+                if display then
+                        TweenSvc:Create(display, TweenInfo.new(CONFIG.FADE_OUT, Enum.EasingStyle.Sine, Enum.EasingDirection.In), { ImageTransparency = 1 }):Play()
                 end
         end)
         pcall(function()
-                TweenSvc:Create(overlay, TweenInfo.new(CONFIG.FADE_OUT), { BackgroundTransparency = 0 }):Play()
+                if backdrop then
+                        TweenSvc:Create(backdrop, TweenInfo.new(CONFIG.FADE_OUT, Enum.EasingStyle.Sine, Enum.EasingDirection.In), { ImageTransparency = 1 }):Play()
+                end
         end)
         -- the FRANK Hub title fades away together with the video
         pcall(function()
@@ -12227,7 +12238,7 @@ task.spawn(function()
                         or typeof(shineId) ~= "string" or shineId == "" then
                         titleMode = "text"
                 else
-                        titleMode = "image" -- v17: PNGs won - the real letters reveal with the intro
+                        titleMode = "image" -- v18: PNGs won - the real letters reveal with the intro
                 end
 
                 -- PHASE 2: instances. One display on top; warm labels below
@@ -12248,9 +12259,9 @@ task.spawn(function()
                         return im
                 end
 
-                local backdrop = newImage("IntroBackdrop", 3)
+                backdrop = newImage("IntroBackdrop", 3)
                 backdrop.Image = sheetIds[1]
-                local display = newImage("IntroDisplay", 4)
+                display = newImage("IntroDisplay", 4)
                 display.Image = sheetIds[1]
                 apScale = Instance.new("UIScale")
                 apScale.Scale = 1
@@ -12259,18 +12270,22 @@ task.spawn(function()
                 for s = 1, CONFIG.SHEETS do
                         warm[s] = newImage("IntroWarm" .. s, 3)
                         warm[s].Image = sheetIds[s]
+                        -- v18: warmers render at 0.99 transparency - the
+                        -- engine still decodes every sheet, but nothing
+                        -- is ever visible on screen while it happens
+                        warm[s].ImageTransparency = 0.99
                 end
 
                 -- FRANK Hub title: container above the display and above
-                -- the end-fade overlay; base letters + moving gleam.
-                -- v17: built HERE, fully hidden until reveal - the name
-                -- appears TOGETHER WITH the intro, never before it.
+                -- everything; base letters + moving gleam.
+                -- v18: built HERE, imperceptible until the reveal - the
+                -- name appears TOGETHER WITH the intro, never before it.
                 titleRoot = Instance.new("Frame")
                 titleRoot.Name = "FRANKHubTitle"
                 titleRoot.BackgroundTransparency = 1
                 titleRoot.Visible = true
                 titleRoot.Size = UDim2.fromScale(1, 1)
-                titleRoot.ZIndex = 30 -- above display(4), black(8), overlay(10)
+                titleRoot.ZIndex = 30 -- above the display(4) and everything else
                 titleRoot.Parent = gui
 
                 -- if the PNGs already failed to register, build the
@@ -12288,7 +12303,7 @@ task.spawn(function()
                         titleImg.Position = UDim2.fromOffset(16, 12)
                         titleImg.Size = UDim2.fromOffset(320, math.floor(320 * TITLE_H / TITLE_W))
                         titleImg.Image = titleId
-                        titleImg.ImageTransparency = 1
+                        titleImg.ImageTransparency = 0.99 -- v18: imperceptible while pre-warming, still guaranteed to render + decode
                         titleImg.ZIndex = 1
                         titleImg.Parent = titleRoot
 
@@ -12299,7 +12314,7 @@ task.spawn(function()
                         shineImg.Position = titleImg.Position
                         shineImg.Size = titleImg.Size
                         shineImg.Image = shineId
-                        shineImg.ImageTransparency = 1
+                        shineImg.ImageTransparency = 0.99 -- v18: same trick - renders + decodes, invisible
                         shineImg.ZIndex = 2
                         shineImg.Parent = titleRoot
                 end
@@ -12347,9 +12362,8 @@ task.spawn(function()
                 sound.Parent = gui
 
                 -- PHASE 3: warm ONLY the first two sheets (a fraction of a
-                -- second): render each once under the black cover so the
-                -- engine decodes it NOW
-                black.ZIndex = 8
+                -- second): render each once at 0.99 transparency so the
+                -- engine decodes it NOW - no cover, nothing shows
                 for s = 1, math.min(2, CONFIG.SHEETS) do
                         if finished then
                                 return
@@ -12362,10 +12376,11 @@ task.spawn(function()
                         end
                 end
                 warm[1].Visible = false
-                backdrop.Visible = true
+                -- v18: the backdrop stays invisible until the reveal -
+                -- the video and the name appear together, one moment
 
                 -- warm the FRANK Hub title image as well: it is already
-                -- rendered (at transparency 1, so nothing shows) - one
+                -- rendering at 0.99 transparency (imperceptible) - one
                 -- frame plus a short IsLoaded wait, the start never stalls
                 if titleMode == "image" and titleImg then
                         RunService.RenderStepped:Wait()
@@ -12376,43 +12391,15 @@ task.spawn(function()
                         end
                 end
 
-                -- PHASE 4: first frame truly on screen BEFORE any audio
+                -- PHASE 4: the video and the name appear TOGETHER,
+                -- naturally. The title form is decided BEFORE anything
+                -- appears, so the name and the first video frame hit the
+                -- screen in the very same frame (never before, never
+                -- after). First frame is still truly drawn BEFORE audio
+                -- (v8-proven).
                 if finished then
                         return
                 end
-                display.Visible = true
-                RunService.RenderStepped:Wait()
-                RunService.RenderStepped:Wait()
-                if finished then
-                        return
-                end
-
-                -- v13 APPEAR animation: the video reveals itself - the
-                -- black cover fades away while the frame settles from a
-                -- subtle 1.06x punch-in. The first frame is already truly
-                -- drawn beneath the cover (v8-proven), so audio can start
-                -- with the reveal in the very same frame.
-                pcall(function()
-                        if apScale then
-                                apScale.Scale = 1.06
-                                TweenSvc:Create(apScale, TweenInfo.new(0.45, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Scale = 1 }):Play()
-                        end
-                end)
-                pcall(function()
-                        TweenSvc:Create(black, TweenInfo.new(0.4, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { BackgroundTransparency = 1 }):Play()
-                end)
-                task.delay(0.5, function()
-                        pcall(function() black.Visible = false end)
-                end)
-
-                -- the FRANK Hub title enters calmly WITH the first frame
-                -- (v17: together with the intro - never before it)
-                pcall(function()
-                        if tScale then
-                                tScale.Scale = 0.92
-                                TweenSvc:Create(tScale, TweenInfo.new(0.7, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Scale = 1 }):Play()
-                        end
-                end)
                 local useImage = false
                 if titleMode == "image" and titleImg then
                         -- last chance for the PNG (max 0.4s, start never stalls)
@@ -12425,10 +12412,34 @@ task.spawn(function()
                 if not useImage then
                         buildTextFallback()
                 end
+
+                -- THE MOMENT - one synchronous block with no yields: the
+                -- game is simply replaced by the video's first frame with
+                -- the FRANK Hub name already on it. No black screen, no
+                -- cover, no punch-in, nothing in between.
+                backdrop.Visible = true
+                display.Visible = true
                 if useImage and titleImg then
-                        pcall(function()
-                                TweenSvc:Create(titleImg, TweenInfo.new(0.7, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { ImageTransparency = 0.06 }):Play()
-                        end)
+                        titleImg.ImageTransparency = 0.06 -- on exactly when the video appears
+                else
+                        if titleText then
+                                titleText.TextTransparency = 0.06
+                        end
+                        startGleamSweep(titleText, false)
+                end
+                pcall(function()
+                        if tScale then
+                                tScale.Scale = 0.92
+                                TweenSvc:Create(tScale, TweenInfo.new(0.5, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Scale = 1 }):Play()
+                        end
+                end)
+                RunService.RenderStepped:Wait()
+                RunService.RenderStepped:Wait()
+                if finished then
+                        return
+                end
+
+                if useImage and titleImg then
                         -- the gleam keeps turning: swing + pulse loop
                         task.spawn(function()
                                 task.wait(1.1)
@@ -12445,8 +12456,8 @@ task.spawn(function()
                                         task.wait(0.8)
                                 end
                         end)
-                        -- v16: if the shine overlay PNG never decodes, run
-                        -- the same gold gleam sweep across the real letters
+                        -- if the shine overlay PNG never decodes, run the
+                        -- same gold gleam sweep across the real letters
                         task.delay(1.0, function()
                                 if not finished and titleImg and shineImg
                                         and typeof(shineImg) == "Instance"
@@ -12454,8 +12465,8 @@ task.spawn(function()
                                         startGleamSweep(titleImg, true)
                                 end
                         end)
-                        -- v17: make sure no leftover text title can ever
-                        -- survive under the real PNG letters
+                        -- make sure no leftover text title can ever survive
+                        -- under the real PNG letters
                         task.delay(0.75, function()
                                 pcall(function()
                                         if titleText then
@@ -12464,15 +12475,6 @@ task.spawn(function()
                                 end)
                                 titleText = nil
                         end)
-                else
-                        if titleText then
-                                pcall(function()
-                                        TweenSvc:Create(titleText, TweenInfo.new(0.7, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { TextTransparency = 0.06 }):Play()
-                                end)
-                                -- v17: the gleam starts exactly when the
-                                -- intro appears
-                                startGleamSweep(titleText, false)
-                        end
                 end
 
                 -- belt & suspenders #1 (0.85s): some executor builds
@@ -12612,6 +12614,6 @@ task.delay(40, function()
 end)
 
 pcall(function()
-        print("[QEYADA INTRO] v17 top layer: " .. (gui.Parent and gui.Parent.Name or "?"))
+        print("[QEYADA INTRO] v18 top layer: " .. (gui.Parent and gui.Parent.Name or "?"))
 end)
-print("[QEYADA INTRO] v17 running - name + gleam appear with the intro, QEYADA_INTRO_STOP() to cancel")
+print("[QEYADA INTRO] v18 running - no black screen, video + name appear together, QEYADA_INTRO_STOP() to cancel")
