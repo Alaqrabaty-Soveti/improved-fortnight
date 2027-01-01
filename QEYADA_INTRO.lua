@@ -3,10 +3,11 @@
      The big intro payload is cached on the device after the first run,
      so later runs start from local storage with no download at all.
      Within the same session the compiled payload is reused instantly.
-     v17: the FRANK Hub name appears ONLY together with the intro -
-     never before it. Nothing gets hidden anywhere. ]]
+     v18: no black screen, no cover, no punch-in - the game stays
+     normal until the video's first frame appears naturally, with the
+     FRANK Hub name already on it. Nothing gets hidden anywhere. ]]
 
-local VER = "v17"
+local VER = "v18"
 local PAYLOAD_URL = "https://raw.githubusercontent.com/Alaqrabaty-Soveti/improved-fortnight/main/QEYADA_PAYLOAD.lua"
 local CACHE = "qeyada_intro_payload.lua"
 local VERF = "qeyada_intro_ver.txt"
