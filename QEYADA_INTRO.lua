@@ -11,9 +11,13 @@
      game is muted (its original volume is saved first), any Sound
      added during the intro is muted too, a small watchdog keeps
      everything silent while the intro plays, and the moment the intro
-     ends the game gets its sound back exactly as it was. ]]
+     ends the game gets its sound back exactly as it was.
+     v20 FAST START: the reveal only ever waits on the first frame's
+     own sheet + the FRANK Hub name - every other sheet is decoded in
+     the background right after the reveal, so the intro appears
+     noticeably faster on any device. ]]
 
-local VER = "v19"
+local VER = "v20"
 local PAYLOAD_URL = "https://raw.githubusercontent.com/Alaqrabaty-Soveti/improved-fortnight/main/QEYADA_PAYLOAD.lua"
 local CACHE = "qeyada_intro_payload.lua"
 local VERF = "qeyada_intro_ver.txt"
