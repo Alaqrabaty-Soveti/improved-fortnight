@@ -1,4 +1,4 @@
--- QEYADA-PAYLOAD-BUILD-v19
+-- QEYADA-PAYLOAD-BUILD-v20
 --[[ QEYADA INTRO PLAYER v6 - SELF-CONTAINED, deadlock-free display
         Root cause of v5 failure (black screen + sound only): frame display
         was gated on IsLoaded of INVISIBLE labels; on the user's Delta hidden
@@ -11840,7 +11840,7 @@ black.Size = UDim2.fromScale(1, 1)
 black.BackgroundColor3 = Color3.new(0, 0, 0)
 black.BorderSizePixel = 0
 black.ZIndex = 1
-black.Visible = false -- v19: the black screen is gone for good - nothing ever covers the game
+black.Visible = false -- v20: the black screen is gone for good - nothing ever covers the game
 black.Parent = gui
 
 local overlay = Instance.new("Frame")
@@ -11922,6 +11922,13 @@ local EXPECT_SHINE = 14432
 --      Sound added during the intro is muted too, and the game gets
 --      its sound back exactly as it was the moment the intro ends -
 --      so the intro audio is always the only thing you hear.
+--  13. v20 FAST START: the reveal only ever waits on what the FIRST
+--      frame needs - sheet 1 + the FRANK Hub name PNGs. Sheets 2-15
+--      get their image (and start decoding) only AFTER the reveal, in
+--      the background, so the engine is never decoding 15 sheets in
+--      parallel while it tries to paint the first frame - that was
+--      what made the start feel slow on phones. Decode wait caps are
+--      trimmed too, so nothing can stall the start for long.
 
 -- generation token: a stale run from an older execution must never delete
 -- the files or GUI of a newer run
@@ -12298,7 +12305,14 @@ task.spawn(function()
                 local warm = table.create(CONFIG.SHEETS)
                 for s = 1, CONFIG.SHEETS do
                         warm[s] = newImage("IntroWarm" .. s, 3)
-                        warm[s].Image = sheetIds[s]
+                        -- v20 FAST START: only sheet 1 (the sheet the first
+                        -- frame is cut from) gets its image NOW; sheets 2-15
+                        -- are assigned + decoded in the background AFTER the
+                        -- reveal. Decoding 15 sheets in parallel used to slow
+                        -- down the first frame on phones - that is gone.
+                        if s == 1 then
+                                warm[s].Image = sheetIds[s]
+                        end
                         -- v18: warmers render at 0.99 transparency - the
                         -- engine still decodes every sheet, but nothing
                         -- is ever visible on screen while it happens
@@ -12390,19 +12404,18 @@ task.spawn(function()
                 sound.SoundId = audioId
                 sound.Parent = gui
 
-                -- PHASE 3: warm ONLY the first two sheets (a fraction of a
-                -- second): render each once at 0.99 transparency so the
-                -- engine decodes it NOW - no cover, nothing shows
-                for s = 1, math.min(2, CONFIG.SHEETS) do
-                        if finished then
-                                return
-                        end
-                        warm[s].Visible = true
+                -- PHASE 3 (v20 FAST START): warm ONLY sheet 1 - the exact
+                -- sheet the first frame comes from. One render at 0.99
+                -- transparency so the engine decodes it NOW - no cover,
+                -- nothing shows, and nothing else competes with it.
+                if finished then
+                        return
+                end
+                warm[1].Visible = true
+                RunService.RenderStepped:Wait()
+                local tw = os.clock()
+                while not warm[1].IsLoaded and os.clock() - tw < 0.35 and not finished do
                         RunService.RenderStepped:Wait()
-                        local tw = os.clock()
-                        while not warm[s].IsLoaded and os.clock() - tw < 0.5 and not finished do
-                                RunService.RenderStepped:Wait()
-                        end
                 end
                 warm[1].Visible = false
                 -- v18: the backdrop stays invisible until the reveal -
@@ -12410,12 +12423,13 @@ task.spawn(function()
 
                 -- warm the FRANK Hub title image as well: it is already
                 -- rendering at 0.99 transparency (imperceptible) - one
-                -- frame plus a short IsLoaded wait, the start never stalls
+                -- frame plus a short IsLoaded wait (0.35s cap), the start
+                -- never stalls
                 if titleMode == "image" and titleImg then
                         RunService.RenderStepped:Wait()
                         local ttw = os.clock()
                         while titleImg and not titleImg.IsLoaded
-                                and os.clock() - ttw < 0.5 and not finished do
+                                and os.clock() - ttw < 0.35 and not finished do
                                 RunService.RenderStepped:Wait()
                         end
                 end
@@ -12431,9 +12445,9 @@ task.spawn(function()
                 end
                 local useImage = false
                 if titleMode == "image" and titleImg then
-                        -- last chance for the PNG (max 0.4s, start never stalls)
+                        -- last chance for the PNG (max 0.3s, start never stalls)
                         local t0 = os.clock()
-                        while not titleImg.IsLoaded and os.clock() - t0 < 0.4 and not finished do
+                        while not titleImg.IsLoaded and os.clock() - t0 < 0.3 and not finished do
                                 RunService.RenderStepped:Wait()
                         end
                         useImage = titleImg.IsLoaded
@@ -12550,16 +12564,22 @@ task.spawn(function()
                 sound.TimePosition = 0
                 sound:Play()
 
-                -- sheets 3..15 decode DURING playback: each warmer is rendered
-                -- underneath the display (completely covered, zero visual
-                -- impact), then the backdrop keeps the newest ready sheet
+                -- v20 FAST START: sheets 2..15 decode DURING playback,
+                -- right after the reveal - each warmer gets its image HERE
+                -- (decode starts now, long before playback reaches that
+                -- sheet), is rendered underneath the display (completely
+                -- covered, zero visual impact), then the backdrop keeps the
+                -- newest ready sheet. Playback does not reach sheet 2 until
+                -- half a second in, so nothing is ever decoded at the
+                -- moment it is shown.
                 task.spawn(function()
-                        for s = 3, CONFIG.SHEETS do
+                        for s = 2, CONFIG.SHEETS do
                                 if finished then
                                         return
                                 end
                                 pcall(function()
                                         local w = warm[s]
+                                        w.Image = sheetIds[s]
                                         w.Visible = true
                                         RunService.RenderStepped:Wait()
                                         local tw = os.clock()
@@ -12643,6 +12663,6 @@ task.delay(40, function()
 end)
 
 pcall(function()
-        print("[QEYADA INTRO] v19 top layer: " .. (gui.Parent and gui.Parent.Name or "?"))
+        print("[QEYADA INTRO] v20 top layer: " .. (gui.Parent and gui.Parent.Name or "?"))
 end)
-print("[QEYADA INTRO] v19 running - sound isolator on, video + name appear together, QEYADA_INTRO_STOP() to cancel")
+print("[QEYADA INTRO] v20 running - fast start, sound isolator on, video + name appear together, QEYADA_INTRO_STOP() to cancel")
